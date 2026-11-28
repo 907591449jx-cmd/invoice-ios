@@ -19,6 +19,9 @@ enum LicenseSelfTest {
     static let publicKey = "5e898db68c7d7ed7828a2f191fc72cb95e52af8d2a99a679239bdd6433198777"
     static let card = "DJT1.eyJkIjoiMGIxYzYyODhhMzMxYWI2ZGU1ZmQzMjZmOTIzMWZjZjMiLCJleHAiOjAsIm4iOjk5OTksInQiOjE3MDAwMDAwMDAsInYiOjF9.te1L1sS7KTarJWM5HWbtjxaHi91LKdZV9mCkMv5s8pcjXdgU7HlcqRMvxTDqtVBodll8czhcTPndHUb7jaDiCQ"
 
+    /// 30 天限期卡（dur=30）：用于锁住「限期卡要能算出到期时间」这个行为
+    static let durCard = "DJT1.eyJkIjoiMGIxYzYyODhhMzMxYWI2ZGU1ZmQzMjZmOTIzMWZjZjMiLCJkdXIiOjMwLCJleHAiOjAsIm4iOjk5OTgsInQiOjE3MDAwMDAwMDAsInYiOjF9.0dvhIxh37E1G7aXkrUjwNBy-9BwrJ8DDaIxyOVxxmr46kc1mnCoR6I39iB8zzann5Ow5jt32401JVy6Dbu_hDg"
+
     // MARK: - 运行
 
     static func run() -> Int {
@@ -87,6 +90,17 @@ enum LicenseSelfTest {
 
         // 10) 内置公钥与签发端一致
         check("内置公钥与签发端一致", License.PUBLIC_KEY_HEX == publicKey)
+
+        // 11) 限期卡：验签通过，且 payload 里 dur=30（决定到期时间）
+        let durGood = License.check(card: durCard, publicKeyHex: publicKey, deviceHash: hash)
+        check("30 天卡验签", durGood.0)
+        if let dp = License.b64urlDecode(durCard.split(separator: ".").map(String.init)[1]),
+           let dobj = try? JSONSerialization.jsonObject(with: dp) as? [String: Any] {
+            check("30 天卡 dur 字段 = 30", (dobj["dur"] as? Double) == 30)
+            check("30 天卡 exp 字段 = 0", (dobj["exp"] as? Double) == 0)
+        } else {
+            check("30 天卡 payload 解析", false)
+        }
 
         print("")
         print(failed == 0 ? "全部通过" : "有 \(failed) 项失败")
