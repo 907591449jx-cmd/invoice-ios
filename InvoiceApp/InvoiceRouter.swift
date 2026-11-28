@@ -473,33 +473,48 @@ class InvoiceRouter {
         let total = urls.count
         for (i, url) in urls.enumerated() {
             if jobCancelled(jid) { break }
-            var rec: [String: Any] = ["url": url, "error": ""]
+            // 前端要的是扁平字段：idx/source/invoice_no/amount/buyer/tax_id/seller/error/files
+            var rec: [String: Any] = ["url": url, "idx": i + 1, "error": ""]
             let result = fetcher.resolve(url: url, progress: nil)
             if let r = result {
-                rec["meta"] = r.meta
-                let files: [[String: Any]] = r.files.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
-                rec["files"] = files
+                for (k, v) in r.meta {
+                    if let n = v as? NSNull { _ = n; continue }
+                    rec[k] = v
+                }
+                rec["files"] = r.files.map { $0.fmt.uppercased() }
                 rec["source"] = r.source
+                if let err = r.meta["error"] as? String, !err.isEmpty { rec["error"] = err }
+                rec["_files"] = r.files.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
             } else {
                 rec["error"] = "取数失败"
             }
             manifest.append(rec)
             updateJob(jid) { $0.progress = ["done": i + 1, "total": total] }
         }
-        // 落盘 + 打包
-        let packed = fetcher.saveAndPack(token: token, manifest: manifest, out: out)
-        let ok = manifest.filter { ($0["error"] as? String ?? "").isEmpty }.count
-        let amount = manifest.compactMap { ($0["meta"] as? [String: Any])?["amount"] as? Double }.reduce(0, +)
+        // 落盘 + 打包（saveAndPack 会把 _files 里的二进制写成文件，并回填真实文件名）
+        var saved = manifest
+        let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out)
+        // 前端要的 manifest：去掉内部 _files，补上成功序号 seq
+        var seq = 0
+        var publicManifest: [[String: Any]] = []
+        for var m in saved {
+            m.removeValue(forKey: "_files")
+            let hasErr = !(m["error"] as? String ?? "").isEmpty
+            if hasErr { m.removeValue(forKey: "seq") } else { seq += 1; m["seq"] = seq }
+            publicManifest.append(m)
+        }
+        let ok = publicManifest.filter { ($0["error"] as? String ?? "").isEmpty }.count
+        let amount: Double = publicManifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
         let zipPath = work.appendingPathComponent(token + ".zip")
         if let data = packed, (try? data.write(to: zipPath)) != nil {
             saveTokenMeta(token, ["owner": email, "amount": amount])
-            addToLibrary(token, manifest: manifest, owner: email)
+            addToLibrary(token, manifest: publicManifest, owner: email)
         }
         updateJob(jid) { j in
             j.state = "done"
             j.result = ["token": token,
-                        "summary": ["total": manifest.count, "ok": ok, "fail": manifest.count - ok, "amount": amount],
-                        "manifest": manifest,
+                        "summary": ["total": publicManifest.count, "ok": ok, "fail": publicManifest.count - ok, "amount": amount],
+                        "manifest": publicManifest,
                         "timings": ["total_s": 0]]
         }
     }
