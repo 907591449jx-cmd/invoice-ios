@@ -52,6 +52,12 @@ class InvoiceRouter {
         fetcher = InvoiceFetcher(work: work)
     }
 
+    /// 当前 App 版本（读 Info.plist，改版本只需改那一个地方）
+    private var appBuild: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.4.3"
+        return "v" + v
+    }
+
     // MARK: - 路由
 
     func route(_ req: HTTPReq) -> HTTPResp {
@@ -151,7 +157,7 @@ class InvoiceRouter {
         out = out.replacingOccurrences(of: "{{ qs }}", with: "")
         out = out.replacingOccurrences(of: "{{ '&' if qs else '?' }}", with: "?")
         // build 版本号
-        out = out.replacingOccurrences(of: "{{ build }}", with: "v2.4.1")
+        out = out.replacingOccurrences(of: "{{ build }}", with: appBuild)
         // 当前登录用户
         out = out.replacingOccurrences(of: "{{ email }}", with: email)
         // 首屏直出数据：本地交给前端请求 /api
@@ -289,7 +295,7 @@ class InvoiceRouter {
               let rec = users()[key] as? [String: Any] else { return .json(["ok": false], status: 401) }
         return .json(["ok": true, "email": key, "admin": rec["admin"] as? Bool ?? false,
                       "status": statusOf(rec), "created": rec["created"] ?? 0,
-                      "build": "v2.4.1", "uses": rec["uses"] ?? 0, "invoices": rec["invoices"] ?? 0])
+                      "build": appBuild, "uses": rec["uses"] ?? 0, "invoices": rec["invoices"] ?? 0])
     }
 
     // MARK: - 管理后台
