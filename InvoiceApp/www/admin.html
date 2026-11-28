@@ -85,6 +85,10 @@
   border-radius:16px;padding:18px 16px 14px;box-shadow:0 22px 55px rgba(0,0,0,.32)}
 .dlg-t{font-size:15.5px;font-weight:650;margin-bottom:8px}
 .dlg-d{font-size:13px;color:var(--ink-2);line-height:1.75;white-space:pre-line}
+/* 设备码独立一行：等宽字体 + 不折行，避免长码把弹窗撑成两行 */
+.dlg-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--ink);
+  background:var(--soft-bg);border:1px solid var(--track-line);border-radius:10px;
+  padding:8px 10px;margin-top:10px;white-space:nowrap;overflow-x:auto;text-align:center}
 .dlg-i{width:100%;margin-top:12px;padding:10px 11px;border-radius:10px;
   border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink);font-size:14px;outline:none}
 .dlg-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:15px}
@@ -149,6 +153,7 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
   <div class="dlg">
     <div class="dlg-t" id="dlgTitle"></div>
     <div class="dlg-d" id="dlgDesc"></div>
+    <div class="dlg-code" id="dlgCode" style="display:none"></div>
     <input class="dlg-i" id="dlgInput" style="display:none">
     <div class="dlg-btns">
       <button class="dlg-b" id="dlgCancel">取消</button>
@@ -178,6 +183,11 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
       const m = $('dlgMask');
       $('dlgTitle').textContent = opts.title || '';
       $('dlgDesc').textContent = opts.desc || '';
+      const cd = $('dlgCode');
+      if (opts.code) {
+        cd.style.display = 'block';
+        cd.textContent = opts.code;
+      } else cd.style.display = 'none';
       const inp = $('dlgInput');
       if (opts.input) {
         inp.style.display = 'block';
@@ -267,10 +277,15 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
       bc.className = 'btn-mini'; bc.textContent = '复制';
       bc.onclick = (function(card){ return function(){ doCopyText(card, this); }; })(it.card);
       const br = document.createElement('button');
-      br.className = 'btn-mini danger'; br.style.marginLeft = '6px';
-      br.textContent = it.revoked ? '已撤销' : '撤销';
-      br.disabled = !!it.revoked;
-      br.onclick = (function(item){ return function(){ doRevokeCard(item, this); }; })(it);
+      br.style.marginLeft = '6px';
+      if (it.revoked) {
+        // 已撤销：只保留「删除」（清理本机台账）
+        br.className = 'btn-mini'; br.textContent = '删除';
+        br.onclick = (function(item){ return function(){ doDeleteCard(item, this); }; })(it);
+      } else {
+        br.className = 'btn-mini danger'; br.textContent = '撤销';
+        br.onclick = (function(item){ return function(){ doRevokeCard(item, this); }; })(it);
+      }
       top.append(seq, date, st, sp, bc, br);
 
       // 行 2：设备码
@@ -309,7 +324,8 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
   async function doRevokeCard(it, btn) {
     const yes = await dialog({
       title: '撤销卡密',
-      desc: '撤销序号 ' + it.seq + '（设备 ' + groupDev(it.dev) + '）？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。',
+      desc: '撤销序号 ' + it.seq + '？',
+      code: groupDev(it.dev),
       danger: true
     });
     if (!yes) return;
@@ -323,6 +339,19 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
       if (err.indexOf('尚未配置') >= 0 || err.indexOf('Token 无效') >= 0) return promptLicToken(it);
       toast('撤销失败：' + err, false);
     }
+  }
+
+  async function doDeleteCard(it, btn) {
+    const yes = await dialog({
+      title: '删除记录',
+      desc: '删除序号 ' + it.seq + ' 的记录？',
+      code: groupDev(it.dev)
+    });
+    if (!yes) return;
+    btn.disabled = true;
+    const { ok, j } = await api('/api/issuer/delete', 'POST', { id: it.id });
+    if (ok && j.ok) { toast(j.message || '记录已删除', true); loadCards(); }
+    else { btn.disabled = false; toast('删除失败：' + (j.error || ''), false); }
   }
 
   async function promptLicToken(it) {
