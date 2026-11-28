@@ -43,51 +43,97 @@ final class TitlesIO {
     // MARK: - 生成 xlsx
 
     static func makeXlsx(rows: [(name: String, tax: String)]) -> Data {
-        let header = ["抬头名称", "税号"]
-        var sheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-        sheet += "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+        var sheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        sheet += "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+        sheet += "<sheetPr><outlinePr summaryBelow=\"1\" summaryRight=\"1\"/><pageSetUpPr/></sheetPr>"
+        sheet += "<dimension ref=\"A1:B\(rows.count + 1)\"/>"
+        sheet += "<sheetViews><sheetView workbookViewId=\"0\"><selection activeCell=\"A1\" sqref=\"A1\"/></sheetView></sheetViews>"
+        sheet += "<sheetFormatPr baseColWidth=\"8\" defaultRowHeight=\"15\"/>"
+        sheet += "<cols><col width=\"46\" customWidth=\"1\" min=\"1\" max=\"1\"/><col width=\"26\" customWidth=\"1\" min=\"2\" max=\"2\"/></cols>"
+        sheet += "<sheetData>"
         func cell(_ col: String, _ row: Int, _ text: String) -> String {
-            "<c r=\"\(col)\(row)\" t=\"inlineStr\"><is><t xml:space=\"preserve\">\(esc(text))</t></is></c>"
+            "<c r=\"\(col)\(row)\" t=\"inlineStr\" s=\"0\"><is><t xml:space=\"preserve\">\(esc(text))</t></is></c>"
         }
-        sheet += "<row r=\"1\">" + cell("A", 1, header[0]) + cell("B", 1, header[1]) + "</row>"
+        sheet += "<row r=\"1\">" + cell("A", 1, "抬头名称") + cell("B", 1, "税号") + "</row>"
         for (i, r) in rows.enumerated() {
             let n = i + 2
             sheet += "<row r=\"\(n)\">" + cell("A", n, r.name) + cell("B", n, r.tax) + "</row>"
         }
-        sheet += "</sheetData></worksheet>"
+        sheet += "</sheetData>"
+        sheet += "<pageMargins left=\"0.75\" right=\"0.75\" top=\"1\" bottom=\"1\" header=\"0.5\" footer=\"0.5\"/>"
+        sheet += "</worksheet>"
 
-        let contentTypes = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        let contentTypes = head + """
         <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\
         <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\
         <Default Extension="xml" ContentType="application/xml"/>\
         <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>\
         <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>\
+        <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>\
+        <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>\
+        <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>\
         </Types>
         """
-        let rels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        let rels = head + """
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
-        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>\
+        <Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml" Id="rId1"/>\
+        <Relationship Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml" Id="rId2"/>\
+        <Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml" Id="rId3"/>\
         </Relationships>
         """
-        let workbook = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        let workbook = head + """
         <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" \
         xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">\
-        <sheets><sheet name="抬头库" sheetId="1" r:id="rId1"/></sheets></workbook>
+        <workbookPr/><bookViews><workbookView visibility="visible" minimized="0" \
+        showHorizontalScroll="1" showVerticalScroll="1" showSheetTabs="1" tabRatio="600" \
+        firstSheet="0" activeTab="0"/></bookViews>\
+        <sheets><sheet name="抬头库" sheetId="1" state="visible" r:id="rId1"/></sheets>\
+        <calcPr calcId="124519" fullCalcOnLoad="1"/></workbook>
         """
-        let wbRels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        let wbRels = head + """
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
-        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>\
+        <Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet1.xml" Id="rId1"/>\
+        <Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml" Id="rId2"/>\
         </Relationships>
+        """
+        // 最小但完整的样式表：缺 styles.xml 时 iOS 的 Office 预览会报 912
+        let styles = head + """
+        <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\
+        <numFmts count="0"/>\
+        <fonts count="1"><font><name val="Calibri"/><family val="2"/><color rgb="FF000000"/><sz val="11"/></font></fonts>\
+        <fills count="2"><fill><patternFill/></fill><fill><patternFill patternType="gray125"/></fill></fills>\
+        <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>\
+        <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>\
+        <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>\
+        <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>\
+        </styleSheet>
+        """
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        let now = f.string(from: Date())
+        let app = head + """
+        <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">\
+        <Application>电子发票工具</Application><AppVersion>1.0</AppVersion></Properties>
+        """
+        let core = head + """
+        <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" \
+        xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" \
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\
+        <dc:creator>电票通</dc:creator>\
+        <dcterms:created xsi:type="dcterms:W3CDTF">\(now)</dcterms:created>\
+        <dcterms:modified xsi:type="dcterms:W3CDTF">\(now)</dcterms:modified>\
+        </cp:coreProperties>
         """
         let entries: [(String, Data)] = [
             ("[Content_Types].xml", Data(contentTypes.utf8)),
             ("_rels/.rels", Data(rels.utf8)),
+            ("docProps/app.xml", Data(app.utf8)),
+            ("docProps/core.xml", Data(core.utf8)),
             ("xl/workbook.xml", Data(workbook.utf8)),
             ("xl/_rels/workbook.xml.rels", Data(wbRels.utf8)),
+            ("xl/styles.xml", Data(styles.utf8)),
             ("xl/worksheets/sheet1.xml", Data(sheet.utf8))
         ]
         return zip(entries)
@@ -187,11 +233,37 @@ final class TitlesIO {
     }
 
     private static func decodeEntities(_ s: String) -> String {
-        s.replacingOccurrences(of: "&lt;", with: "<")
+        var out = s.replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: "&amp;", with: "&")
+        // 中文常被写成数字实体（&#25260; 或 &#x62AC;），不还原就是乱码
+        out = decodeNumericEntities(out)
+        return out.replacingOccurrences(of: "&amp;", with: "&")
+    }
+
+    /// 还原 XML 数字字符实体：&#25260;（十进制）/ &#x62AC;（十六进制）
+    private static func decodeNumericEntities(_ s: String) -> String {
+        guard s.contains("&#") else { return s }
+        guard let re = try? NSRegularExpression(pattern: "&#(x?)([0-9A-Fa-f]+);", options: []) else { return s }
+        let ns = s as NSString
+        var result = ""
+        var last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            if m.range.location > last {
+                result += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            }
+            let isHex = m.range(at: 1).length > 0
+            let digits = ns.substring(with: m.range(at: 2))
+            if let code = UInt32(digits, radix: isHex ? 16 : 10), let scalar = Unicode.Scalar(code) {
+                result.append(Character(scalar))
+            } else {
+                result += ns.substring(with: m.range)
+            }
+            last = m.range.location + m.range.length
+        }
+        if last < ns.length { result += ns.substring(from: last) }
+        return result
     }
 
     /// JSON：{"items":[{"name":..,"tax_id":..}]} 或直接数组
@@ -276,6 +348,19 @@ final class TitlesIO {
 
     /// 生成内存 ZIP（store 方式，无压缩，Excel 可正常打开）
     private static func zip(_ entries: [(String, Data)]) -> Data {
+        // ZIP 的 DOS 时间戳：为 0 时部分解析器会认为日期非法，这里填当前时间
+        let cal = Calendar(identifier: .gregorian)
+        let now = Date()
+        let dateVal = UInt16(((cal.component(.year, from: now) - 1980) << 9)
+                             | (cal.component(.month, from: now) << 5)
+                             | cal.component(.day, from: now))
+        let timeVal = UInt16((cal.component(.hour, from: now) << 11)
+                             | (cal.component(.minute, from: now) << 5)
+                             | (cal.component(.second, from: now) / 2))
+        var tv = timeVal.littleEndian
+        var dv = dateVal.littleEndian
+        let zipTime: [UInt8] = withUnsafeBytes(of: tv) { Array($0) } + withUnsafeBytes(of: dv) { Array($0) }
+
         let out = NSMutableData()
         var central: [(name: String, crc: UInt32, size: UInt32, offset: UInt32)] = []
         for (name, content) in entries {
@@ -284,7 +369,7 @@ final class TitlesIO {
             let offset = UInt32(out.length)
             var local = Data()
             local.append(contentsOf: [0x50, 0x4B, 0x03, 0x04])
-            local.append(contentsOf: [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            local.append(contentsOf: zipTime)
             var cr = crc.littleEndian
             var sz = UInt32(content.count).littleEndian
             var nl = UInt16(nameData.count).littleEndian
@@ -303,7 +388,8 @@ final class TitlesIO {
             let nameData = Data(c.name.utf8)
             var cd = Data()
             cd.append(contentsOf: [0x50, 0x4B, 0x01, 0x02])
-            cd.append(contentsOf: [20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            cd.append(contentsOf: [20, 0, 20, 0])
+            cd.append(contentsOf: zipTime)
             var cr = c.crc.littleEndian, sz = c.size.littleEndian, off = c.offset.littleEndian
             var nl = UInt16(nameData.count).littleEndian
             cd.append(contentsOf: withUnsafeBytes(of: cr) { Array($0) })
