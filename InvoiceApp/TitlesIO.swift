@@ -42,7 +42,10 @@ final class TitlesIO {
 
     // MARK: - 生成 xlsx
 
-    static func makeXlsx(rows: [(name: String, tax: String)]) -> Data {
+    /// 生成 xlsx。传入模板时以模板为骨架（只换 sheet1.xml），
+    /// 保证产出的文件与网页版导出的结构完全一致 —— iOS 的 Office 预览对结构较严，
+    /// 缺 styles/theme 时会报 912 错误。模板缺失则退回纯生成。
+    static func makeXlsx(rows: [(name: String, tax: String)], template: Data? = nil) -> Data {
         var sheet = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
         sheet += "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
         sheet += "<sheetPr><outlinePr summaryBelow=\"1\" summaryRight=\"1\"/><pageSetUpPr/></sheetPr>"
@@ -126,6 +129,20 @@ final class TitlesIO {
         <dcterms:modified xsi:type="dcterms:W3CDTF">\(now)</dcterms:modified>\
         </cp:coreProperties>
         """
+        // 优先用模板：保留它的 styles/theme/docProps 与全部关系声明
+        if let template, var tpl = unzip(template), tpl["xl/worksheets/sheet1.xml"] != nil {
+            tpl["xl/worksheets/sheet1.xml"] = Data(sheet.utf8)
+            var order: [String] = ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml",
+                                   "xl/_rels/workbook.xml.rels", "xl/styles.xml",
+                                   "xl/theme/theme1.xml", "docProps/core.xml", "docProps/app.xml",
+                                   "xl/worksheets/sheet1.xml"]
+            order.append(contentsOf: tpl.keys.filter { !order.contains($0) })
+            let entries = order.compactMap { k -> (String, Data)? in
+                guard let v = tpl[k] else { return nil }
+                return (k, v)
+            }
+            return zip(entries, compress: true)
+        }
         let entries: [(String, Data)] = [
             ("[Content_Types].xml", Data(contentTypes.utf8)),
             ("_rels/.rels", Data(rels.utf8)),
@@ -369,67 +386,80 @@ final class TitlesIO {
     // MARK: - ZIP 读写
 
     /// 生成内存 ZIP（store 方式，无压缩，Excel 可正常打开）
-    private static func zip(_ entries: [(String, Data)]) -> Data {
-        // ZIP 的 DOS 时间戳：为 0 时部分解析器会认为日期非法，这里填当前时间
+    /// 打包 ZIP。compress=true 时用 raw DEFLATE（与网页版 openpyxl 产出一致）。
+    /// 字段按 ZIP 规范逐字节对齐：central header 必须正好 46 字节，
+    /// 少写 diskStart/internalAttrs 会让中央目录整体错位，文件即损坏（iOS 报 912）。
+    private static func zip(_ entries: [(String, Data)], compress: Bool = false) -> Data {
         let cal = Calendar(identifier: .gregorian)
         let now = Date()
-        let dateVal = UInt16(((cal.component(.year, from: now) - 1980) << 9)
-                             | (cal.component(.month, from: now) << 5)
-                             | cal.component(.day, from: now))
-        let timeVal = UInt16((cal.component(.hour, from: now) << 11)
-                             | (cal.component(.minute, from: now) << 5)
-                             | (cal.component(.second, from: now) / 2))
-        var tv = timeVal.littleEndian
-        var dv = dateVal.littleEndian
-        let zipTime: [UInt8] = withUnsafeBytes(of: tv) { Array($0) } + withUnsafeBytes(of: dv) { Array($0) }
+        let dv = UInt16(((cal.component(.year, from: now) - 1980) << 9)
+                        | (cal.component(.month, from: now) << 5)
+                        | cal.component(.day, from: now))
+        let tv = UInt16((cal.component(.hour, from: now) << 11)
+                        | (cal.component(.minute, from: now) << 5)
+                        | (cal.component(.second, from: now) / 2))
+        var tvl = tv.littleEndian, dvl = dv.littleEndian
+        let zipTime: [UInt8] = withUnsafeBytes(of: tvl) { Array($0) } + withUnsafeBytes(of: dvl) { Array($0) }
+        let flag: [UInt8] = [0x00, 0x08]          // bit 11 = 文件名 UTF-8
 
         let out = NSMutableData()
-        var central: [(name: String, crc: UInt32, size: UInt32, offset: UInt32)] = []
-        for (name, content) in entries {
+        var central: [(name: String, crc: UInt32, csize: UInt32, usize: UInt32, offset: UInt32, method: UInt16)] = []
+        for (name, raw) in entries {
             let nameData = Data(name.utf8)
-            let crc = crc32(content)
+            // 压缩失败或压不小就退回 STORE，否则 method 与实际数据不符会损坏 ZIP
+            var payload = raw
+            var method: UInt16 = 0
+            if compress {
+                let packed = deflate(raw)
+                if !packed.isEmpty && packed.count < raw.count {
+                    payload = packed
+                    method = 8
+                }
+            }
+            let crc = crc32(raw)
             let offset = UInt32(out.length)
-            var local = Data()
-            // sig(4) + versionNeeded(2) + flags(2) + method(2) + time(2) + date(2)
-            local.append(contentsOf: [0x50, 0x4B, 0x03, 0x04, 20, 0, 0, 0, 0, 0])
-            local.append(contentsOf: zipTime)
-            var cr = crc.littleEndian
-            var sz = UInt32(content.count).littleEndian
-            var nl = UInt16(nameData.count).littleEndian
-            local.append(contentsOf: withUnsafeBytes(of: cr) { Array($0) })
-            local.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
-            local.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
-            local.append(contentsOf: withUnsafeBytes(of: nl) { Array($0) })
-            local.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
+
+            var local = Data([0x50, 0x4B, 0x03, 0x04])
+            local.append(contentsOf: [20, 0])                                     // version needed
+            local.append(contentsOf: flag)                                         // flags
+            local.append(contentsOf: withUnsafeBytes(of: method.littleEndian) { Array($0) })
+            local.append(contentsOf: zipTime)                                       // time + date
+            local.append(contentsOf: withUnsafeBytes(of: crc.littleEndian) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: UInt32(payload.count).littleEndian) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: UInt32(raw.count).littleEndian) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: UInt16(nameData.count).littleEndian) { Array($0) })
+            local.append(contentsOf: [0, 0])                                       // extra length
             local.append(nameData)
-            local.append(content)
+            local.append(payload)
             out.append(local)
-            central.append((name, crc, UInt32(content.count), offset))
+            central.append((name, crc, UInt32(payload.count), UInt32(raw.count), offset, method))
         }
+
         let centralStart = UInt32(out.length)
         for c in central {
             let nameData = Data(c.name.utf8)
-            var cd = Data()
-            // sig(4) + versionMadeBy(2) + versionNeeded(2) + flags(2) + method(2) + time(2) + date(2)
-            cd.append(contentsOf: [0x50, 0x4B, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 0, 0])
-            cd.append(contentsOf: zipTime)
-            var cr = c.crc.littleEndian, sz = c.size.littleEndian, off = c.offset.littleEndian
-            var nl = UInt16(nameData.count).littleEndian
-            cd.append(contentsOf: withUnsafeBytes(of: cr) { Array($0) })
-            cd.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
-            cd.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
-            cd.append(contentsOf: withUnsafeBytes(of: nl) { Array($0) })
-            for _ in 0..<2 { cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) }) }
-            cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
-            cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
-            cd.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })
-            cd.append(contentsOf: withUnsafeBytes(of: off) { Array($0) })
+            var cd = Data([0x50, 0x4B, 0x01, 0x02])
+            cd.append(contentsOf: [20, 0])                                          // version made by
+            cd.append(contentsOf: [20, 0])                                          // version needed
+            cd.append(contentsOf: flag)                                             // flags
+            cd.append(contentsOf: withUnsafeBytes(of: c.method.littleEndian) { Array($0) })
+            cd.append(contentsOf: zipTime)                                           // time + date
+            cd.append(contentsOf: withUnsafeBytes(of: c.crc.littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: c.csize.littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: c.usize.littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: UInt16(nameData.count).littleEndian) { Array($0) })
+            cd.append(contentsOf: [0, 0])                                           // extra length
+            cd.append(contentsOf: [0, 0])                                           // comment length
+            cd.append(contentsOf: [0, 0])                                           // disk number start
+            cd.append(contentsOf: [0, 0])                                           // internal attributes
+            cd.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })  // external attributes
+            cd.append(contentsOf: withUnsafeBytes(of: c.offset.littleEndian) { Array($0) })
             cd.append(nameData)
             out.append(cd)
         }
+
         let centralSize = UInt32(out.length) - centralStart
-        var end = Data()
-        end.append(contentsOf: [0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0])
+        var end = Data([0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0])
         var cn = UInt16(central.count).littleEndian
         var cs = centralSize.littleEndian, co = centralStart.littleEndian
         end.append(contentsOf: withUnsafeBytes(of: cn) { Array($0) })
@@ -439,6 +469,20 @@ final class TitlesIO {
         end.append(contentsOf: [0, 0])
         out.append(end)
         return out as Data
+    }
+
+    /// raw DEFLATE 压缩（ZIP 用；COMPRESSION_ZLIB 输出的正是无头的 raw deflate）
+    private static func deflate(_ data: Data) -> Data {
+        let src = [UInt8](data)
+        if src.isEmpty { return data }
+        let cap = src.count + 128
+        var dst = [UInt8](repeating: 0, count: cap)
+        let n = src.withUnsafeBufferPointer { inBuf in
+            dst.withUnsafeMutableBufferPointer { outBuf in
+                compression_encode_buffer(outBuf.baseAddress!, cap, inBuf.baseAddress!, inBuf.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        return n > 0 ? Data(dst.prefix(n)) : data
     }
 
     /// 解 ZIP（仅支持 store/deflate）
