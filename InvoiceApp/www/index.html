@@ -344,6 +344,7 @@ body.is-busy .btn-action::after{display:none}
   <div class="user-menu" id="userMenu">
     <div class="um-mail">{{ email }}</div>
     <a class="um-item" href="{{ base }}/titles{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M14 2.8H7.2A2.2 2.2 0 0 0 5 5v14a2.2 2.2 0 0 0 2.2 2.2h9.6A2.2 2.2 0 0 0 19 19V7.8L14 2.8z"/><path d="M13.8 3v5h5"/><path d="M8.4 13h7.2M8.4 16.4h4.4"/></svg></span>抬头管理</a>
+    <a class="um-item" href="{{ base }}/activate{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M12 1.9 3.8 5.1v6c0 5 3.5 9.7 8.2 10.9 4.7-1.2 8.2-5.9 8.2-10.9v-6L12 1.9z"/><path d="m10.7 14.3-2.3-2.3-1.3 1.3 3.6 3.6 6.3-6.3-1.3-1.3z"/></svg></span>激活授权</a>
     {% if is_admin %}<a class="um-item" href="/admin{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M12 2.8 4.6 5.9v5.5c0 4.5 3.1 8.6 7.4 9.7 4.3-1.1 7.4-5.2 7.4-9.7V5.9L12 2.8z"/><path d="m9 11.9 2.2 2.2 4-4"/></svg></span>授权管理</a>{% endif %}
     <button class="um-item" onclick="openCachePanel()"><span class="um-ic"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6.2" rx="7.4" ry="3.2"/><path d="M4.6 6.2v5.6c0 1.8 3.3 3.2 7.4 3.2s7.4-1.4 7.4-3.2V6.2"/><path d="M4.6 11.8v5.6c0 1.8 3.3 3.2 7.4 3.2s7.4-1.4 7.4-3.2v-5.6"/></svg></span>缓存管理</button>
     <button class="um-item danger" onclick="doLogout()"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M10 4.5H6.6A2.1 2.1 0 0 0 4.5 6.6v10.8a2.1 2.1 0 0 0 2.1 2.1H10"/><path d="m14.5 8 4 4-4 4"/><path d="M18.5 12H9"/></svg></span>退出登录</button>
@@ -444,6 +445,20 @@ body.is-busy .btn-action::after{display:none}
   const BUILD = '{{ build }}';  // 页面版本号：运行日志首行可见，便于确认是否已更新到最新
   const BASE = '{{ base }}';
   const SC = p => BASE + p + (window.__SCQS__ || '');
+  // 后端返回 402 = 需要激活：提示并跳到激活页（只跳一次，避免循环）
+  let __licJump = false;
+  window.__needLicense = async (r, j) => {
+    if (r.status !== 402) return false;
+    const msg = (j && j.error) || '需要激活后才能使用';
+    if (__licJump) return true;
+    __licJump = true;
+    if (confirm(msg + '\n\n现在去激活页面吗？')) {
+      location.href = BASE + '/activate' + (window.__SCQS__ || '');
+    } else {
+      __licJump = false;
+    }
+    return true;
+  };
   // 静态资源统一带版本号：/static/* 的响应头是「一年 + immutable」，Service Worker
   // 也是缓存优先。不带版本号时，前端改完老用户永远拿不到新文件（pdf.js 升级尤其致命）。
   const SV = p => SC(p) + (window.__SCQS__ ? '&' : '?') + 'v=' + encodeURIComponent(BUILD);
@@ -1076,7 +1091,10 @@ body.is-busy .btn-action::after{display:none}
         headers: {'Content-Type':'application/x-www-form-urlencoded'},
         body: new URLSearchParams({urls: urlsText})
       });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) {
+        if (r.status === 402) { await window.__needLicense(r, await r.json().catch(() => null)); }
+        throw new Error('HTTP ' + r.status);
+      }
       const j = await r.json();
       if (!j || typeof j !== 'object') throw new Error('响应异常');
       return j;
@@ -1281,7 +1299,10 @@ body.is-busy .btn-action::after{display:none}
       method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
       body: new URLSearchParams({ url: rawUrl })
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) {
+      if (r.status === 402) { await window.__needLicense(r, await r.json().catch(() => null)); }
+      throw new Error('HTTP ' + r.status);
+    }
     return unpackZip(await r.blob());
   };
 
@@ -1653,6 +1674,7 @@ body.is-busy .btn-action::after{display:none}
       // 前端就报 Unexpected token '<'。异步化后单次请求毫秒级，彻底规避。
       const r = await fetch(SC('/api/process'), { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body: body.toString() });
       const first = await r.json();
+      if (r.status === 402) { await window.__needLicense(r, first); stopTimer(); setRunning(false); return null; }
       if (!r.ok || first.error) { log('处理失败：' + (first.error||r.status), 'err'); stopTimer(); setRunning(false); return null; }
       const job = first.job;
       if (!job) { log('处理失败：响应异常', 'err'); stopTimer(); setRunning(false); return null; }
@@ -1913,7 +1935,11 @@ body.is-busy .btn-action::after{display:none}
       log('正在打包下载…', 'info'); btnPack.disabled = true;
       try {
         const r = await fetch(SC('/api/download/' + token));
-        if (!r.ok) { log('打包失败', 'err'); btnPack.disabled=false; return; }
+        if (!r.ok) {
+          if (r.status === 402) { await window.__needLicense(r, await r.json().catch(() => null)); }
+          else log('打包失败', 'err');
+          btnPack.disabled=false; return;
+        }
         const blob = await r.blob();
         const cd = r.headers.get('Content-Disposition') || '';
         // 优先取 RFC5987 的 filename*（中文名在这里），否则退回 filename；
