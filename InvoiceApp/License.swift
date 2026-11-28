@@ -35,6 +35,10 @@ final class License {
         var cardSeq = 0
         var clockTampered = false
         var reason = ""
+        /// 到期时间；nil = 永久有效
+        var expiresAt: Date?
+        /// 剩余天数（永久有效时为 0）
+        var daysLeft = 0
 
         /// 是否允许使用受保护功能
         var allowed: Bool { activated || trialDaysLeft > 0 }
@@ -50,6 +54,10 @@ final class License {
             ]
             if let t = activatedAt { d["activated_at"] = t.timeIntervalSince1970 * 1000 }
             if cardSeq > 0 { d["card_seq"] = cardSeq }
+            // 到期信息：expires_at = 0 表示永久，前端据此区分「永久有效」和「限期卡」
+            d["expires_at"] = (expiresAt?.timeIntervalSince1970 ?? 0) * 1000
+            d["permanent"] = (expiresAt == nil)
+            d["days_left"] = daysLeft
             if !reason.isEmpty { d["reason"] = reason }
             return d
         }
@@ -279,10 +287,14 @@ final class License {
             st.activatedAt = Date(timeIntervalSince1970: r.activatedAt)
             st.cardSeq = r.seq
             if r.expiresAt > 0 {
+                // 限期卡：算出到期时间与剩余天数
+                st.expiresAt = Date(timeIntervalSince1970: r.expiresAt)
                 let remain = r.expiresAt - Date().timeIntervalSince1970
                 if remain <= 0 {
                     st.activated = false
                     st.reason = "卡密已过期"
+                } else {
+                    st.daysLeft = Int(ceil(remain / 86400))
                 }
             }
             // 激活后仍然记录设备码，换机后这个码失效（设备码在 Keychain，换机即换码）
