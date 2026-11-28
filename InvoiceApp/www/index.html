@@ -397,6 +397,14 @@ body.is-busy .btn-action::after{display:none}
     <div class="log-box" id="logBox"></div>
     <div class="buyer-summary" id="buyerSummary"></div>
   </div>
+
+  <div class="card">
+    <div class="card-title"><span class="dot"></span>本地存储
+      <span style="margin-left:auto;font-size:12.5px;color:var(--ink-3);font-weight:500" id="storeSize">统计中…</span>
+    </div>
+    <div class="hint" style="margin:0 0 10px">发票文件和解压包都存在这台手机上。清理只删下载内容，抬头库和账号不受影响。</div>
+    <button class="btn-mini danger" type="button" onclick="clearStorage()">清理下载缓存</button>
+  </div>
 </div>
 
 <nav class="bottom-bar">
@@ -1727,6 +1735,27 @@ body.is-busy .btn-action::after{display:none}
     urlList.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
+  // ============ 本地存储 ============
+  async function refreshStorage() {
+    const el = $('storeSize'); if (!el) return;
+    try {
+      const r = await fetch(SC('/api/storage/info'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (!j.ok) { el.textContent = '—'; return; }
+      const mb = (j.bytes / 1048576).toFixed(1);
+      el.textContent = j.files + ' 个文件 · ' + mb + ' MB';
+    } catch (e) { el.textContent = '—'; }
+  }
+  window.clearStorage = async () => {
+    if (!confirm('清理已下载的发票文件和解压包？\n\n抬头库、账号、登录状态都会保留。')) return;
+    try {
+      const r = await fetch(SC('/api/storage/clear'), { method: 'POST', credentials: 'same-origin' });
+      const j = await r.json();
+      if (j.ok) { log('已清理 ' + j.removed + ' 项，本地空间已释放', 'ok'); refreshStorage(); }
+      else log('清理失败', 'err');
+    } catch (e) { log('清理出错：' + e.message, 'err'); }
+  };
+
   // ============ 主入口：分流（纯昆仑→前端直连，其它→后端）============
   window.startProcess = async () => {
     ping();
@@ -1866,6 +1895,7 @@ body.is-busy .btn-action::after{display:none}
 
   updateStat({total:0,ok:0,fail:0,amount:0});
   syncPh();
+  refreshStorage();
   log('粘贴发票链接后点“开始处理” · ' + BUILD, 'info');
   log('批量下载工具 by 江枫 JiangFeng08A', 'sign');
 })();
