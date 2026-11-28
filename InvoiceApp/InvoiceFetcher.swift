@@ -17,6 +17,7 @@ struct InvoiceRecord {
 
 class InvoiceFetcher {
     private let work: URL
+    private let fm = FileManager.default
     private let session: URLSession
     private let nnAPI = "https://nnfp.jss.com.cn/scan-invoice/printQrcode"
 
@@ -429,7 +430,7 @@ class InvoiceFetcher {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue else { continue }
             guard let content = try? Data(contentsOf: full) else { continue }
-            let nameData = rel.data(using: .utf8) ?? Data()
+            let nameData = rel.data(using: String.Encoding.utf8) ?? Data()
             let crc = crc32(content)
             let offset = UInt32(data.length)
             var local = Data()
@@ -450,7 +451,7 @@ class InvoiceFetcher {
         }
         let centralStart = UInt32(data.length)
         for c in central {
-            let nameData = c.name.data(using: .utf8) ?? Data()
+            let nameData = c.name.data(using: String.Encoding.utf8) ?? Data()
             var cd = Data()
             cd.append(contentsOf: [0x50, 0x4b, 0x01, 0x02])
             cd.append(contentsOf: [20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0])
@@ -509,14 +510,14 @@ class InvoiceFetcher {
             guard dataStart + compSize <= bytes.count else { break }
             let name = String(bytes: bytes[nameStart..<(nameStart+nameLen)], encoding: .utf8) ?? "file"
             var content = Data(bytes[dataStart..<(dataStart+compSize)])
-            if method == 8 { content = inflate(content) ?? content }
+            if method == 8 { content = inflateData(content) ?? content }
             if !name.hasSuffix("/") { out.append((name, content)) }
             pos = dataStart + compSize
         }
         return out.isEmpty ? nil : out
     }
 
-    private func inflate(_ data: Data) -> Data? {
+    private func inflateData(_ data: Data) -> Data? {
         var input = [UInt8](data)
         var out = [UInt8](repeating: 0, count: max(data.count * 12, 4096))
         var stream = z_stream()
