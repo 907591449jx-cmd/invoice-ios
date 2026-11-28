@@ -114,13 +114,13 @@ h1{font-size:21px;font-weight:650;text-align:center;letter-spacing:.1px;color:va
     <input id="rpw" type="password" autocomplete="new-password" placeholder="至少 6 位">
     <label>确认密码</label>
     <input id="rpw2" type="password" autocomplete="new-password" placeholder="再输一次">
-    <button class="btn" id="btnReg" onclick="doReg()">注册并提交授权</button>
+    <button class="btn" id="btnReg" onclick="doReg()">注 册</button>
     <div class="switch">已有账号？<b onclick="mode('login')">返回登录</b></div>
   </div>
 
   <div class="contact">
-    注册后需 <b>管理员审核授权</b> 才能使用<br>
-    如需加急，请联系管理员开通
+    注册即可登录使用 · 新设备 <b>免费试用 7 天</b><br>
+    试用期后需 <b>卡密</b> 激活（登录后点头像 → 激活授权，把设备码发给卖家换卡密）
   </div>
 </div>
 <div class="foot">批量下载工具 by 江枫 JiangFeng08A</div>
@@ -144,7 +144,7 @@ h1{font-size:21px;font-weight:650;text-align:center;letter-spacing:.1px;color:va
     $('formLogin').style.display = m === 'login' ? '' : 'none';
     $('formReg').style.display = m === 'reg' ? '' : 'none';
     $('title').textContent = m === 'login' ? '电子发票批量下载' : '注册新账号';
-    $('subtitle').textContent = m === 'login' ? '请使用管理员分配的账号登录' : '注册后需管理员授权，通过后即可使用';
+    $('subtitle').textContent = m === 'login' ? '请输入已注册的账号' : '注册即用 · 新设备免费试用 7 天';
   }
 
   function busy(id, on, txt) {
