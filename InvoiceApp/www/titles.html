@@ -400,7 +400,18 @@ input{margin-bottom:12px}
     try { toast('正在生成 Excel…'); } catch(e) {}
     try {
       const r = await fetch(SC('/api/titles/export'), { credentials: 'same-origin' });
-      if (!r.ok) { toast('导出失败（' + r.status + '）'); return; }
+      if (!r.ok) {
+        let detail = '';
+        try { detail = (await r.text()).slice(0, 60); } catch (e) {}
+        toast('导出失败：HTTP ' + r.status + (detail ? ' ' + detail : ''));
+        return;
+      }
+      const ct = r.headers.get('content-type') || '';
+      if (ct.indexOf('spreadsheetml') < 0 && ct.indexOf('octet-stream') < 0) {
+        const t = await r.text();
+        toast('导出失败：返回的不是 Excel（' + t.slice(0, 60) + '）');
+        return;
+      }
       const buf = await r.arrayBuffer();
       if (!buf.byteLength) { toast('导出失败：文件为空'); return; }
       // 文件名优先取 RFC5987 的 filename*（中文在这里）
