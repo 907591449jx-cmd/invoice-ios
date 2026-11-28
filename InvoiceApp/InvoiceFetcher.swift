@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 import PDFKit
-import zlib
+import Compression
 
 struct InvoiceFile {
     let fmt: String
@@ -727,7 +727,7 @@ class InvoiceFetcher {
 
     // MARK: - 落盘 + 打包
 
-    func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL, saveFmts: Set<String>) -> Data? {
+    func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL, saveFmts: Set<String>, byBuyer: Bool) -> Data? {
         // files 在解析阶段存的是格式名（供日志显示），落盘前清空改为真实文件名
         for i in 0..<manifest.count {
             if (manifest[i]["error"] as? String ?? "").isEmpty { manifest[i]["files"] = [String]() }
@@ -768,14 +768,24 @@ class InvoiceFetcher {
             if fl == "pdf" { pdfBytes[idx] = data }
             guard saveFmts.contains(fl) else { continue }
             writeOne(data, idx: idx, fmt: fmt, seq: seqOf(manifest, idx), buyer: buyerOf(manifest, idx),
-                     amount: amountOf(manifest, idx), no: noOf(manifest, idx), out: out, manifest: &manifest)
+                     amount: amountOf(manifest, idx), no: noOf(manifest, idx), out: out, byBuyer: byBuyer,
+                     manifest: &manifest)
         }
         // 勾了图片但源站没图：用 PDF 首页转 JPG 补上
         for i in 0..<manifest.count {
             guard manifest[i]["_needJpg"] as? Bool == true else { continue }
             guard let pd = pdfBytes[i], let jpg = pdfToJpg(pd) else { continue }
             writeOne(jpg, idx: i, fmt: "jpg", seq: seqOf(manifest, i), buyer: buyerOf(manifest, i),
-                     amount: amountOf(manifest, i), no: noOf(manifest, i), out: out, manifest: &manifest)
+                     amount: amountOf(manifest, i), no: noOf(manifest, i), out: out, byBuyer: byBuyer,
+                     manifest: &manifest)
+        }
+        // 落盘校验：本该有文件却一个都没写出来 → 判失败，别让统计虚高
+        for i in 0..<manifest.count {
+            guard (manifest[i]["error"] as? String ?? "").isEmpty else { continue }
+            let saved = manifest[i]["files"] as? [String] ?? []
+            if saved.isEmpty {
+                manifest[i]["error"] = "文件保存失败（下载中断或链接已失效）"
+            }
         }
         // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
         writeDetailCSV(manifest: manifest, out: out)
@@ -807,13 +817,21 @@ class InvoiceFetcher {
     private func noOf(_ m: [[String: Any]], _ i: Int) -> String { m[i]["invoice_no"] as? String ?? "" }
 
     /// 写单个发票文件到按购买方/格式分的目录
-    private func writeOne(_ d: Data, idx: Int, fmt: String, seq: Int, buyer: String, amount: Double, no: String, out: URL, manifest: inout [[String: Any]]) {
+    private func writeOne(_ d: Data, idx: Int, fmt: String, seq: Int, buyer: String, amount: Double, no: String, out: URL, byBuyer: Bool, manifest: inout [[String: Any]]) {
         let buyerSafe = safeFileName(buyer)
         let ext = normFmt(fmt)
-        let dir = out.appendingPathComponent(buyerSafe).appendingPathComponent(fmtDir(fmt), isDirectory: true)
+        // 勾了「按购买方分文件夹」才建购买方层；否则按 格式/文件 平铺
+        let baseDir = byBuyer ? out.appendingPathComponent(buyerSafe) : out
+        let dir = baseDir.appendingPathComponent(fmtDir(fmt), isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let name = String(format: "%02d_%.2f_%@_%@.%@", seq, amount, no, buyerSafe, ext)
-        let fileName = safeFileName(name)
+        // 与网页版命名对齐：金额取不到写 na，购买方截断，整串控制在文件系统上限内
+        let amtStr = amount > 0 ? String(format: "%.2f", amount) : "na"
+        var buyerShort = String(buyerSafe.prefix(24))
+        var fileName = safeFileName("\(String(format: "%02d", seq))_\(amtStr)_\(no)_\(buyerShort).\(ext)")
+        while fileName.utf8.count > 170, buyerShort.count > 4 {
+            buyerShort = String(buyerShort.dropLast())
+            fileName = safeFileName("\(String(format: "%02d", seq))_\(amtStr)_\(no)_\(buyerShort).\(ext)")
+        }
         guard (try? d.write(to: dir.appendingPathComponent(fileName))) != nil else { return }
         var cur = manifest[idx]["files"] as? [String] ?? []
         if !cur.contains(fileName) { cur.append(fileName) }
@@ -822,32 +840,46 @@ class InvoiceFetcher {
 
     /// 生成明细表 CSV（对应原项目的 xlsx，字段一致）
     private func writeDetailCSV(manifest: [[String: Any]], out: URL) {
-        var lines = ["序号,金额,日期,发票号码,购买方,购买方税号,销售方,销售方税号"]
+        // 列顺序对齐网页版明细表：序号/金额/开票日期/发票号码/购买方名称/购买方税号/销售方名称/销售方税号
+        var lines = ["序号,金额,开票日期,发票号码,购买方名称,购买方税号,销售方名称,销售方税号"]
+        func esc(_ s: String) -> String {
+            if s.contains(",") || s.contains("\"") || s.contains("\n") {
+                return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
+            return s
+        }
+        // 2026-11-06 / 2026/11/06 → 2026年11月6日
+        func fmtDate(_ s: String) -> String {
+            let p = "(\\d{4})[\\-/年](\\d{1,2})[\\-/月](\\d{1,2})"
+            guard let y = regexFirst(s, pattern: p, group: 1),
+                  let mo = regexFirst(s, pattern: p, group: 2),
+                  let d = regexFirst(s, pattern: p, group: 3) else { return s }
+            return "\(y)年\(Int(mo) ?? 0)月\(Int(d) ?? 0)日"
+        }
+        var total: Double = 0
+        var okCount = 0
         for m in manifest {
-            let hasErr = !(m["error"] as? String ?? "").isEmpty
-            guard !hasErr else { continue }
+            guard (m["error"] as? String ?? "").isEmpty else { continue }
             let seq = m["seq"] as? Int ?? 0
             let amount = m["amount"] as? Double ?? 0
-            let date = m["date"] as? String ?? ""
+            total += amount
+            okCount += 1
+            let date = fmtDate(m["date"] as? String ?? "")
             let no = m["invoice_no"] as? String ?? ""
             let buyer = m["buyer"] as? String ?? ""
             let tax = m["tax_id"] as? String ?? ""
             let seller = m["seller"] as? String ?? ""
             let stax = m["seller_tax_id"] as? String ?? ""
-            func esc(_ s: String) -> String {
-                if s.contains(",") || s.contains("\"") || s.contains("\n") {
-                    return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-                }
-                return s
-            }
             lines.append("\(seq),\(String(format: "%.2f", amount)),\(esc(date)),\(esc(no)),\(esc(buyer)),\(esc(tax)),\(esc(seller)),\(esc(stax))")
         }
-        let total = manifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
-        lines.append(",\(String(format: "%.2f", total)),合计,,,,,")
+        // 合计行首列写「合计」，金额放第二列，与表头对齐
+        lines.append("合计,\(String(format: "%.2f", total)),\(okCount) 张,,,,,")
         let csv = "\u{FEFF}" + lines.joined(separator: "\r\n")
-        try? csv.data(using: .utf8)?.write(to: out.appendingPathComponent("发票明细表.csv"))
+        let f = DateFormatter()
+        f.dateFormat = "M月d日"
+        let name = "\(f.string(from: Date()))明细表.csv"
+        try? csv.data(using: .utf8)?.write(to: out.appendingPathComponent(name))
     }
-
     private func safeFileName(_ s: String) -> String {
         var out = ""
         for c in s {
@@ -863,6 +895,19 @@ class InvoiceFetcher {
     private func zipDirectory(_ dir: URL) -> Data? {
         let files = (try? fm.subpathsOfDirectory(atPath: dir.path)) ?? []
         let data = NSMutableData()
+        // DOS 时间戳（0 是非法日期，部分解压工具会报错）
+        let cal = Calendar(identifier: .gregorian)
+        let now = Date()
+        let dv = UInt16(((cal.component(.year, from: now) - 1980) << 9)
+                        | (cal.component(.month, from: now) << 5)
+                        | cal.component(.day, from: now))
+        let tv = UInt16((cal.component(.hour, from: now) << 11)
+                        | (cal.component(.minute, from: now) << 5)
+                        | (cal.component(.second, from: now) / 2))
+        var tvl = tv.littleEndian, dvl = dv.littleEndian
+        let zipTime: [UInt8] = withUnsafeBytes(of: tvl) { Array($0) } + withUnsafeBytes(of: dvl) { Array($0) }
+        // bit 11 = 文件名为 UTF-8，中文文件夹名在 Windows 解压才不乱码
+        let flag: [UInt8] = [0x00, 0x08]
         var central: [(name: String, crc: UInt32, size: UInt32, offset: UInt32)] = []
         for rel in files {
             let full = dir.appendingPathComponent(rel)
@@ -874,7 +919,10 @@ class InvoiceFetcher {
             let offset = UInt32(data.length)
             var local = Data()
             local.append(contentsOf: [0x50, 0x4b, 0x03, 0x04])
-            local.append(contentsOf: [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            local.append(contentsOf: [20, 0])
+            local.append(contentsOf: flag)
+            local.append(contentsOf: [0, 0])
+            local.append(contentsOf: zipTime)
             var sz = UInt32(content.count).littleEndian
             var cr = crc.littleEndian
             var nl = UInt16(nameData.count).littleEndian
@@ -893,7 +941,10 @@ class InvoiceFetcher {
             let nameData = c.name.data(using: String.Encoding.utf8) ?? Data()
             var cd = Data()
             cd.append(contentsOf: [0x50, 0x4b, 0x01, 0x02])
-            cd.append(contentsOf: [20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            cd.append(contentsOf: [20, 0, 20, 0])
+            cd.append(contentsOf: flag)
+            cd.append(contentsOf: [0, 0])
+            cd.append(contentsOf: zipTime)
             var cr = c.crc.littleEndian, sz = c.size.littleEndian, off = c.offset.littleEndian
             var nl = UInt16(nameData.count).littleEndian
             cd.append(contentsOf: withUnsafeBytes(of: cr) { Array($0) })
@@ -940,41 +991,58 @@ class InvoiceFetcher {
         let bytes = [UInt8](data)
         while pos + 30 <= bytes.count {
             guard bytes[pos] == 0x50, bytes[pos+1] == 0x4b, bytes[pos+2] == 0x03, bytes[pos+3] == 0x04 else { break }
+            let flags = UInt16(bytes[pos+6]) | (UInt16(bytes[pos+7]) << 8)
             let method = UInt16(bytes[pos+8]) | (UInt16(bytes[pos+9]) << 8)
-            let compSize = Int(UInt32(bytes[pos+18]) | (UInt32(bytes[pos+19]) << 8) | (UInt32(bytes[pos+20]) << 16) | (UInt32(bytes[pos+21]) << 24))
+            var compSize = Int(UInt32(bytes[pos+18]) | (UInt32(bytes[pos+19]) << 8) | (UInt32(bytes[pos+20]) << 16) | (UInt32(bytes[pos+21]) << 24))
             let nameLen = Int(UInt16(bytes[pos+26]) | (UInt16(bytes[pos+27]) << 8))
             let extraLen = Int(UInt16(bytes[pos+28]) | (UInt16(bytes[pos+29]) << 8))
             let nameStart = pos + 30
             let dataStart = nameStart + nameLen + extraLen
+            // data descriptor（bit 3）：本地头里大小不可信，跳到下一个条目
+            if flags & 0x08 != 0, compSize == 0 {
+                var next = dataStart
+                while next + 4 <= bytes.count {
+                    if bytes[next] == 0x50, bytes[next+1] == 0x4b, bytes[next+2] == 0x03, bytes[next+3] == 0x04 { break }
+                    next += 1
+                }
+                pos = next
+                continue
+            }
             guard dataStart + compSize <= bytes.count else { break }
-            let name = String(bytes: bytes[nameStart..<(nameStart+nameLen)], encoding: .utf8) ?? "file"
+            let nameBytes = Data(bytes[nameStart..<(nameStart+nameLen)])
+            var nm = String(data: nameBytes, encoding: .utf8)
+            if nm == nil {
+                let gbk = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+                nm = String(data: nameBytes, encoding: String.Encoding(rawValue: gbk))
+            }
+            guard let name = nm, !name.isEmpty else { pos = dataStart + compSize; continue }
             var content = Data(bytes[dataStart..<(dataStart+compSize)])
-            if method == 8 { content = inflateData(content) ?? content }
+            if method == 8 {
+                guard let inf = inflateData(content) else {
+                    pos = dataStart + compSize        // 解压失败：跳过，绝不把压缩字节当文件
+                    continue
+                }
+                content = inf
+            }
             if !name.hasSuffix("/") { out.append((name, content)) }
             pos = dataStart + compSize
         }
         return out.isEmpty ? nil : out
     }
 
+    /// 解 deflate。ZIP 条目是 raw DEFLATE（RFC1951），必须用 COMPRESSION_ZLIB；
+    /// 用 inflateInit_ 是 RFC1950（带 header），会直接报 data error。
     private func inflateData(_ data: Data) -> Data? {
-        var input = [UInt8](data)
-        var out = [UInt8](repeating: 0, count: max(data.count * 12, 4096))
-        var stream = z_stream()
-        let ok = input.withUnsafeMutableBufferPointer { inBuf in
-            out.withUnsafeMutableBufferPointer { outBuf -> Bool in
-                stream.next_in = inBuf.baseAddress!
-                stream.avail_in = uInt(inBuf.count)
-                stream.next_out = outBuf.baseAddress!
-                stream.avail_out = uInt(outBuf.count)
-                let st = inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-                guard st == Z_OK else { return false }
-                _ = inflate(&stream, Z_FINISH)
-                inflateEnd(&stream)
-                return true
-            }
+        guard !data.isEmpty else { return nil }
+        let src = [UInt8](data)
+        var cap = max(src.count * 6, 65536)
+        for _ in 0..<5 {
+            var dst = [UInt8](repeating: 0, count: cap)
+            let n = compression_decode_buffer(&dst, cap, src, src.count, nil, COMPRESSION_ZLIB)
+            if n > 0 { return Data(dst.prefix(n)) }
+            cap *= 4
         }
-        guard ok else { return nil }
-        return Data(out.prefix(Int(stream.total_out)))
+        return nil
     }
 
     // MARK: - 正则工具
