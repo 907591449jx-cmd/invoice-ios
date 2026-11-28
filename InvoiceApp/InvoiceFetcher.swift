@@ -480,21 +480,80 @@ class InvoiceFetcher {
     }
 
     private func resolveDirect(url: String, metaOnly: Bool) -> InvoiceRecord? {
-        let ext = ((URL(string: url)?.path ?? "") as NSString).pathExtension.lowercased()
+        guard let u = URL(string: url) else { return nil }
+        let ext = (u.path as NSString).pathExtension.lowercased()
         if ext == "zip" {
             return resolveKunlun(url: url, metaOnly: metaOnly)
         }
-        guard let data = downloadBytes(url) else { return nil }
         var meta: [String: Any] = [
             "invoice_no": NSNull(), "amount": NSNull(), "date": "",
             "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
         ]
-        if let text = String(data: data, encoding: .utf8), text.contains("<") {
-            let info = parseXML(text)
-            for (k, v) in info { meta[k] = v }
+        var files: [InvoiceFile] = []
+        var info: [String: Any]?
+
+        if ["pdf", "ofd", "xml", "jpg", "jpeg", "png"].contains(ext) {
+            let host = (u.host ?? "").lowercased()
+            let isOSS = host.contains("aliyuncs.com") || host.contains("oss-") || host.contains("invoice-center")
+            let comps = URLComponents(string: url)
+            let path = comps?.path ?? u.path
+            var schemeHost = "\(comps?.scheme ?? "https")://\(u.host ?? "")"
+            if let port = comps?.port { schemeHost += ":\(port)" }
+            let querySuffix = (comps?.query).map { "?\($0)" } ?? ""
+            let base = schemeHost + String(path.dropLast(ext.count))   // 保留末尾的点
+
+            if ext == "xml" {
+                // XML 直链：下载即解析，字节复用给落盘，不再二次请求
+                if let d = downloadBytes(url) {
+                    if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: url, data: d)) }
+                    if let text = String(data: d, encoding: .utf8) { info = parseXML(text) }
+                }
+            } else if ext == "pdf" {
+                // OSS 上同一基名常并存 pdf/ofd/xml，XML 字段最权威（金额、购买方、税号）
+                if isOSS {
+                    let xmlURL = base + "xml" + querySuffix
+                    if headExists(xmlURL), let xd = downloadBytes(xmlURL), let text = String(data: xd, encoding: .utf8) {
+                        mergeMeta(&meta, parseXML(text))
+                        if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: xmlURL, data: xd)) }
+                    }
+                    let ofdURL = base + "ofd" + querySuffix
+                    if headExists(ofdURL), !metaOnly { files.append(InvoiceFile(fmt: "ofd", url: ofdURL, data: nil)) }
+                }
+                // PDF 本体：解析文本层兜底（扫描件无文本层时字段留空）
+                if let d = downloadBytes(url) {
+                    if !metaOnly { files.append(InvoiceFile(fmt: "pdf", url: url, data: d)) }
+                    mergeMeta(&meta, parseInvoicePDF(d))
+                }
+            } else if !metaOnly {
+                files.append(InvoiceFile(fmt: ext, url: url, data: nil))
+            }
+        } else if !metaOnly {
+            files.append(InvoiceFile(fmt: ext.isEmpty ? "bin" : ext, url: url, data: nil))
         }
-        let fmt = ext.isEmpty ? "pdf" : ext
-        return InvoiceRecord(meta: meta, files: metaOnly ? [] : [InvoiceFile(fmt: fmt, url: url, data: data)], source: "direct")
+
+        if let info = info { mergeMeta(&meta, info) }
+        if meta["invoice_no"] is NSNull, let m = regexFirst(u.path, pattern: "[0-9]{18,}") {
+            meta["invoice_no"] = m
+        }
+        return InvoiceRecord(meta: meta, files: files, source: "direct")
+    }
+
+    /// HEAD 探测文件是否存在（OSS 同基名找 ofd/xml 用）
+    private func headExists(_ url: String) -> Bool {
+        guard let u = URL(string: url) else { return false }
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        req.httpMethod = "HEAD"
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        session.dataTask(with: req) { _, r, _ in
+            if let http = r as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                let len = http.allHeaderFields["Content-Length"] as? String ?? ""
+                ok = len.isEmpty || (Int64(len) ?? 0) > 0
+            }
+            sem.signal()
+        }.resume()
+        if sem.wait(timeout: .now() + 20) == .timedOut { return false }
+        return ok
     }
 
     // MARK: - XML 解析
@@ -518,7 +577,7 @@ class InvoiceFetcher {
         }
         var amtRaw = ""
         if let b = basic {
-            amtRaw = pick(["TotalTax-includedAmount", "TotalTaxIncludedAmount", "jshj", "Jshj", "sumamount", "SumAmount"], b)
+            amtRaw = pick(["TotalTax-includedAmount", "TotalTaxIncludedAmount", "TotaltaxIncludedAmount", "jshj", "Jshj", "sumamount", "SumAmount"], b)
         }
         if amtRaw.isEmpty {
             amtRaw = pick(["TotalTax-includedAmount", "jshj", "Jshj", "sumamount", "SumAmount"])
@@ -549,18 +608,22 @@ class InvoiceFetcher {
         if !amtRaw.isEmpty, let v = Double(amtRaw.replacingOccurrences(of: ",", with: "")) {
             out["amount"] = v
         }
-        if let v = regexFirst(text, pattern: "<(?:\\w+:)?(?:InvoiceNo|Fphm|fphm)(?:\\s[^>]*)?>\\s*([^<]*?)\\s*</", group: 1), !v.isEmpty {
-            out["invoice_no"] = v
-        }
-        let dateVal = pick(["InvoiceDate", "invoiceDate", "Kprq", "kprq"])
+        // 发票号：EIid 是数电票 XML 的字段名（石化/OSS 来源常见）
+        let invoiceNo = pick(["InvoiceNo", "Fphm", "fphm", "EIid", "eIid"])
+        if !invoiceNo.isEmpty { out["invoice_no"] = invoiceNo }
+        // 开票日期：IssueTime 可能带时分秒，只取日期部分
+        var dateVal = pick(["IssueTime", "InvoiceDate", "invoiceDate", "Kprq", "kprq"])
+        if dateVal.count > 10, let sp = dateVal.firstIndex(of: " ") { dateVal = String(dateVal[..<sp]) }
         if !dateVal.isEmpty { out["date"] = dateVal }
         let seller = pick(["SellerName", "saleName", "XsfMc", "xsfmc"])
         if !seller.isEmpty { out["seller"] = seller }
-        let sellerTax = pick(["SellerTaxNum", "saleTaxNum", "saleTaxNo", "XsfNsrsbh"])
+        // 销售方税号：SellerIdNum 是数电票写法
+        let sellerTax = pick(["SellerTaxNum", "saleTaxNum", "saleTaxNo", "XsfNsrsbh", "SellerIdNum"])
         if !sellerTax.isEmpty { out["seller_tax_id"] = sellerTax }
         let buyer = pick(["BuyerName", "buyername", "GmfMc", "gmfmc"])
         if !buyer.isEmpty { out["buyer"] = buyer }
-        let tax = pick(["BuyerTaxNum", "buyerTaxNo", "buyerTaxNum", "GmfNsrsbh"])
+        // 购买方税号：BuyerIdNum 是数电票写法
+        let tax = pick(["BuyerTaxNum", "buyerTaxNo", "buyerTaxNum", "GmfNsrsbh", "BuyerIdNum"])
         if !tax.isEmpty { out["tax_id"] = tax }
         return out
     }
