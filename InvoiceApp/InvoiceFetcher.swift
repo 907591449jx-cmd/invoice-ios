@@ -19,6 +19,8 @@ class InvoiceFetcher {
     private let work: URL
     private let fm = FileManager.default
     private let session: URLSession
+    private let noRedirectSession: URLSession
+    private let noRedirectDelegate = NoRedirectDelegate()
     private let nnAPI = "https://nnfp.jss.com.cn/scan-invoice/printQrcode"
 
     init(work: URL) {
@@ -30,6 +32,14 @@ class InvoiceFetcher {
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15"
         ]
         session = URLSession(configuration: cfg)
+        // 专门用于探测 302：必须禁止自动跟随，否则拿不到 Location
+        let noRedirCfg = URLSessionConfiguration.default
+        noRedirCfg.timeoutIntervalForRequest = 15
+        noRedirCfg.timeoutIntervalForResource = 30
+        noRedirCfg.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15"
+        ]
+        noRedirectSession = URLSession(configuration: noRedirCfg, delegate: noRedirectDelegate, delegateQueue: nil)
     }
 
     // MARK: - 链接整理 / 分类
@@ -115,7 +125,7 @@ class InvoiceFetcher {
         var code = 0
         var loc = ""
         var cookies: [String: String] = [:]
-        session.dataTask(with: req) { _, r, _ in
+        noRedirectSession.dataTask(with: req) { _, r, _ in
             if let http = r as? HTTPURLResponse {
                 code = http.statusCode
                 loc = http.allHeaderFields["Location"] as? String ?? ""
@@ -703,5 +713,16 @@ private class PDFDocumentProxy {
             ctx.cgContext.scaleBy(x: scale, y: scale)
             page.draw(with: .mediaBox, to: ctx.cgContext)
         }
+    }
+}
+
+/// 禁止 URLSession 自动跟随重定向，好让调用方拿到 302 的 Location 头
+class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // 传 nil = 不跟随，直接把 3xx 响应交给调用方
+        completionHandler(nil)
     }
 }
