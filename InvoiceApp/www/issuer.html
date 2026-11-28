@@ -375,8 +375,12 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
       if (j.ok) { toast(j.message || '已撤销', true); load(); }
       else {
         btn.disabled = false;
-        if ((j.error || '').indexOf('Token') >= 0) return promptGitHubToken(it);
-        toast(j.error || '撤销失败', false);
+        // 只有「真缺 Token / Token 无效」才弹配置框；网络问题弹配置框没用
+        const err = j.error || '';
+        if (err.indexOf('尚未配置') >= 0 || err.indexOf('Token 无效') >= 0) {
+          return promptGitHubToken(it);
+        }
+        toast('撤销失败：' + err, false);
       }
     } catch (e) { btn.disabled = false; toast('撤销失败：' + e.message, false); }
   }
@@ -389,8 +393,13 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
     });
     if (!token) { load(); return; }
     await api('/api/issuer/token', { token: token });
-    toast('Token 已保存，请重试撤销', true);
+    toast('Token 已保存，正在自动重试撤销…', true);
     load();
+    // 自动重试，不用再点一次
+    setTimeout(function () {
+      const btn = document.createElement('button');
+      doRevoke(it, btn);
+    }, 300);
   }
 
   load();
