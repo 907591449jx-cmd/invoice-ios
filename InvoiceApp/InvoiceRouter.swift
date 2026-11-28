@@ -397,9 +397,11 @@ class InvoiceRouter {
         guard pw.count >= 6 else { return .json(["ok": false, "error": "密码至少 6 位"], status: 400) }
         var u = users()
         guard findUserKey(email) == nil else { return .json(["ok": false, "error": "该账号已注册，请直接登录"], status: 400) }
-        u[email] = ["pw": hashPW(pw), "created": nowMS(), "status": "pending", "uses": 0, "invoices": 0]
+        // 卡密机制下注册即用：账号直接放行，付费墙在设备卡密（7 天试用 + 激活）。
+        // 老 pending 账号仍走管理员审核（statusOf 不变），此处只影响新注册。
+        u[email] = ["pw": hashPW(pw), "created": nowMS(), "status": "approved", "uses": 0, "invoices": 0]
         saveUsers(u)
-        return .json(["ok": true, "status": "pending"], extra: setCookie(newSession(email)))
+        return .json(["ok": true, "status": "approved"], extra: setCookie(newSession(email)))
     }
 
     private func authLogin(_ req: HTTPReq) -> HTTPResp {
