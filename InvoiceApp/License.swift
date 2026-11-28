@@ -255,6 +255,7 @@ final class License {
         var seq: Int
         var expiresAt: Double   // 0 = 永久
         var issuedAt: Double = 0
+        var payloadID: String = ""   // 卡密唯一 id（撤销黑名单用）
     }
 
     private static func record() -> Record? {
@@ -289,6 +290,11 @@ final class License {
                 st.activated = false
                 st.reason = "卡密与当前设备不匹配"
             }
+            // 被撤销的卡：锁定（黑名单缓存在本地，启动时会静默更新）
+            if isRevoked(r.payloadID) {
+                st.activated = false
+                st.reason = "卡密已被撤销，请换新卡密激活"
+            }
         }
 
         st.trialDaysLeft = trialDaysLeft()
@@ -301,6 +307,68 @@ final class License {
     /// 是否允许使用受保护功能
     static func allowed() -> Bool { state().allowed }
 
+    // MARK: - 撤销黑名单
+
+    /// 黑名单文件：签发页撤销卡密时写这个文件，App 启动静默拉一次缓存本地。
+    /// 约定：{"v":1,"revoked":[{"id":"<sha256(payload)前16hex>","t":...,"note":"..."}]}
+    static let REVOKE_URL = URL(string:
+        "https://raw.githubusercontent.com/907591449jx-cmd/invoice-ios/main/license-revoke.json")!
+
+    private static var revokeCacheFile: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("license_revoked.json")
+    }
+    private static let revokeLock = NSLock()
+    private static var lastRevokeFetch: Double = 0
+
+    /// 卡密唯一 id：SHA256(payload 原始字节) 前 16 hex。签发端（card.html）同算法。
+    static func cardID(ofPayload payload: Data) -> String {
+        let digest = SHA256.hash(data: payload)
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return String(hex.prefix(16))
+    }
+
+    private static func revokedList() -> [[String: Any]] {
+        guard let d = try? Data(contentsOf: revokeCacheFile),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let list = obj["revoked"] as? [[String: Any]] else { return [] }
+        return list
+    }
+
+    /// 卡密是否已被撤销
+    static func isRevoked(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        return revokedList().contains { ($0["id"] as? String) == id }
+    }
+
+    /// 后台静默更新黑名单（1 小时节流，失败保留缓存）——不阻塞任何请求
+    static func refreshRevokes() {
+        revokeLock.lock()
+        if Date().timeIntervalSince1970 - lastRevokeFetch < 3600 { revokeLock.unlock(); return }
+        lastRevokeFetch = Date().timeIntervalSince1970
+        revokeLock.unlock()
+        URLSession.shared.dataTask(with: REVOKE_URL) { data, _, _ in
+            guard let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  obj["revoked"] != nil else { return }
+            try? data.write(to: revokeCacheFile)
+        }.resume()
+    }
+
+    /// 同步拉一次黑名单（激活前调用，最多等 3 秒；拉不到就用缓存）
+    static func refreshRevokesSync(timeout: TimeInterval = 3) {
+        let sem = DispatchSemaphore(value: 0)
+        var got: Data?
+        let task = URLSession.shared.dataTask(with: REVOKE_URL) { d, _, _ in got = d; sem.signal() }
+        task.resume()
+        _ = sem.wait(timeout: .now() + timeout)
+        if let d = got,
+           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           obj["revoked"] != nil {
+            try? d.write(to: revokeCacheFile)
+        }
+    }
+
     // MARK: - 激活
 
     /// 校验并激活卡密。
@@ -309,6 +377,9 @@ final class License {
         let (ok, why) = check(card: raw, publicKeyHex: PUBLIC_KEY_HEX,
                               deviceHash: deviceHash(of: deviceCode()))
         guard ok else { return (false, why) }
+
+        // 激活前同步拉一次黑名单（3 秒超时），已撤销的卡直接拒绝
+        refreshRevokesSync()
 
         // 重新解出 payload 拿签发信息
         let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -320,12 +391,30 @@ final class License {
         let seq = (obj["n"] as? Int) ?? 0
         let issuedAt = (obj["t"] as? Double) ?? 0
         let exp = (obj["exp"] as? Double) ?? 0
+        // dur > 0 = 从激活这一刻起算 N 天（用户晚激活不吃亏）；否则用 exp（0 = 永久）
+        let dur = (obj["dur"] as? Double) ?? 0
+        let now = Date().timeIntervalSince1970
+        let expiresAt: Double = dur > 0 ? now + dur * 86400 : exp
 
-        let rec = Record(activatedAt: Date().timeIntervalSince1970,
+        // payload 在上方已解出（非可选），直接算唯一 id
+        let payloadID = cardID(ofPayload: payload)
+        if isRevoked(payloadID) {
+            return (false, "该卡密已被撤销，请联系卖家重新购买")
+        }
+
+        let rec = Record(activatedAt: now,
                          deviceHash: deviceHash(of: deviceCode()),
-                         seq: seq, expiresAt: exp, issuedAt: issuedAt)
+                         seq: seq, expiresAt: expiresAt, issuedAt: issuedAt,
+                         payloadID: payloadID)
         guard let data = try? JSONEncoder().encode(rec) else { return (false, "保存失败") }
         guard kcWrite(K_LICENSE, data) else { return (false, "写入授权信息失败") }
+
+        if dur > 0 {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd"
+            let end = f.string(from: Date(timeIntervalSince1970: expiresAt))
+            return (true, "激活成功（\(Int(dur)) 天有效，至 \(end)）")
+        }
         return (true, exp > 0 ? "激活成功（限期卡）" : "激活成功（永久有效）")
     }
 
