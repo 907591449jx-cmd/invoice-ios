@@ -15,7 +15,6 @@
 <title>卡密签发 · 电票通</title>
 <style>
 .iss-wrap{max-width:640px;margin:0 auto;padding:14px 14px 40px}
-/* 顶部浮动提示：必须在状态栏以下（safe-area），否则被灵动岛挡住像没反应 */
 #toast{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:16px;right:16px;z-index:900;
   max-width:560px;margin:0 auto;padding:11px 14px;border-radius:12px;
   font-size:13px;font-weight:600;text-align:center;line-height:1.6;
@@ -27,7 +26,7 @@
 .card{background:var(--glass-solid);border:1px solid var(--glass-line);border-radius:var(--r-md);
   padding:15px;margin-bottom:13px;box-shadow:var(--glass-shadow), inset 0 1px 0 var(--glass-hi);color:var(--glass-ink)}
 .card h2{font-size:15px;font-weight:650;margin-bottom:11px;display:flex;align-items:center;gap:8px}
-.badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;flex:none}
+.badge{font-size:11px;font-weight:600;padding:2px 9px;border-radius:20px;flex:none;white-space:nowrap}
 .badge.ok{background:var(--green-soft);color:var(--green)}
 .badge.no{background:var(--red-soft);color:var(--red)}
 .badge.rev{background:var(--red-soft);color:var(--red)}
@@ -44,7 +43,7 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
   background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line)}
 .btn-mini{display:inline-block;padding:8px 14px;font-size:12.5px;border-radius:10px;font-weight:600;
   background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line);width:auto;margin:0;
-  min-width:60px;text-align:center}
+  min-width:62px;text-align:center;white-space:nowrap;flex:none}
 .btn-mini.danger{color:var(--red);border-color:rgba(255,59,48,.24)}
 .hint{font-size:12px;color:var(--ink-3);margin-top:8px;line-height:1.7}
 .keys{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:var(--ink-2);
@@ -56,15 +55,37 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
   word-break:break-all;-webkit-user-select:all;user-select:all;background:var(--soft-bg);
   border:1px solid var(--track-line);border-radius:var(--r-sm);padding:11px;color:var(--ink)}
 .meta{font-size:12px;color:var(--ink-3);margin-top:8px}
-.lic-table{width:100%;border-collapse:collapse;font-size:12.5px}
-.lic-table th{color:var(--ink-3);font-weight:600;text-align:left;padding:8px 6px;
-  border-bottom:1px solid var(--hair);white-space:nowrap}
-.lic-table td{padding:9px 6px;border-bottom:1px solid var(--hair);color:var(--ink-2);
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;vertical-align:middle}
-.lic-table td.plain{font-family:inherit}
-.lic-table td.ops{white-space:nowrap}
-.lic-table tr.rev{opacity:.55}
+
+/* 签发记录：一条两行 —— 行1 序号/日期/状态/按钮，行2 设备码（+期限备注） */
+.rec{padding:13px 2px;border-bottom:1px solid var(--hair)}
+.rec:last-child{border-bottom:none}
+.rec.rev{opacity:.55}
+.rec-top{display:flex;align-items:center;gap:8px}
+.rec-seq{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:700;flex:none}
+.rec-date{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:var(--ink-3);
+  white-space:nowrap;flex:none}
+.rec-sp{flex:1}
+.rec-dev{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--ink-2);
+  margin-top:8px;letter-spacing:.3px;word-break:break-all}
+.rec-sub{font-size:12px;color:var(--ink-3);margin-top:5px}
 .lic-empty{font-size:13px;color:var(--ink-3);text-align:center;padding:14px 0}
+
+/* 自绘确认/输入弹窗（不依赖原生 confirm/prompt，万无一失） */
+.dlg-mask{position:fixed;inset:0;z-index:950;background:rgba(10,20,32,.4);
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
+  display:none;align-items:center;justify-content:center;padding:24px}
+.dlg-mask.show{display:flex}
+.dlg{width:100%;max-width:310px;background:var(--glass-solid);border:1px solid var(--glass-line);
+  border-radius:16px;padding:18px 16px 14px;box-shadow:0 22px 55px rgba(0,0,0,.32)}
+.dlg-t{font-size:15.5px;font-weight:650;margin-bottom:8px}
+.dlg-d{font-size:13px;color:var(--ink-2);line-height:1.75;white-space:pre-line}
+.dlg-i{width:100%;margin-top:12px;padding:10px 11px;border-radius:10px;
+  border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink);font-size:14px;outline:none}
+.dlg-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:15px}
+.dlg-b{height:43px;border-radius:12px;font-size:14px;font-weight:650;
+  border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink-2)}
+.dlg-b.ok{background:var(--red);color:#fff;border-color:var(--red)}
+.dlg-b.ok.blue{background:#0a84ff;color:#fff;border-color:#0a84ff}
 </style>
 </head>
 <body>
@@ -127,11 +148,18 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
   <div class="card">
     <h2>签发记录 <span class="badge ok" id="logCount">0</span></h2>
     <div id="logEmpty" class="lic-empty">还没有签发记录</div>
-    <div id="logTableBox" style="display:none">
-      <table class="lic-table">
-        <thead><tr><th>序号</th><th>时间</th><th>设备码</th><th>期限</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody id="logBody"></tbody>
-      </table>
+    <div id="logList"></div>
+  </div>
+</div>
+
+<div class="dlg-mask" id="dlgMask">
+  <div class="dlg">
+    <div class="dlg-t" id="dlgTitle"></div>
+    <div class="dlg-d" id="dlgDesc"></div>
+    <input class="dlg-i" id="dlgInput" style="display:none">
+    <div class="dlg-btns">
+      <button class="dlg-b" id="dlgCancel">取消</button>
+      <button class="dlg-b ok blue" id="dlgOk">确定</button>
     </div>
   </div>
 </div>
@@ -151,11 +179,42 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
     toastTimer = setTimeout(function(){ t.className = ''; }, 3200);
   }
 
+  /* 自绘弹窗：Promise 式。不碰原生 confirm/prompt（WKWebView 里容易静默失败） */
+  function dialog(opts) {
+    return new Promise(function (resolve) {
+      const m = $('dlgMask');
+      $('dlgTitle').textContent = opts.title || '';
+      $('dlgDesc').textContent = opts.desc || '';
+      const inp = $('dlgInput');
+      if (opts.input) {
+        inp.style.display = 'block';
+        inp.value = opts.value || '';
+        inp.placeholder = opts.placeholder || '';
+      } else inp.style.display = 'none';
+      const ok = $('dlgOk'), cancel = $('dlgCancel');
+      ok.className = 'dlg-b ok' + (opts.danger ? '' : ' blue');
+      m.classList.add('show');
+      function done(v) {
+        m.classList.remove('show');
+        ok.onclick = null; cancel.onclick = null; inp.onkeydown = null;
+        resolve(v);
+      }
+      ok.onclick = function () { done(opts.input ? inp.value : true); };
+      cancel.onclick = function () { done(opts.input ? null : false); };
+      inp.onkeydown = function (e) { if (e.key === 'Enter') done(inp.value); };
+      if (opts.input) setTimeout(function(){ try { inp.focus(); } catch (e) {} }, 80);
+    });
+  }
+
   async function api(path, body) {
     const opt = { method: body ? 'POST' : 'GET', credentials: 'same-origin', headers: {} };
     if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     const r = await fetch(SC(path), opt);
     return r.json();
+  }
+
+  function groupDev(dev) {
+    return (String(dev).match(/.{1,4}/g) || [String(dev)]).join('-');
   }
 
   function renderInfo(j) {
@@ -169,32 +228,49 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
     const items = j.items || [];
     $('logCount').textContent = items.length;
     $('logEmpty').style.display = items.length ? 'none' : 'block';
-    $('logTableBox').style.display = items.length ? 'block' : 'none';
-    const body = $('logBody');
-    body.innerHTML = '';
+    const list = $('logList');
+    list.innerHTML = '';
     for (const it of items) {
-      const tr = document.createElement('tr');
-      if (it.revoked) tr.className = 'rev';
+      const rec = document.createElement('div');
+      rec.className = 'rec' + (it.revoked ? ' rev' : '');
       const d = new Date(it.t * 1000);
       const p2 = n => String(n).padStart(2, '0');
-      function td(text, plain) { const c = document.createElement('td'); if (plain) c.className = 'plain'; c.textContent = text; return c; }
-      tr.appendChild(td(it.seq));
-      tr.appendChild(td(d.getFullYear() + '-' + p2(d.getMonth()+1) + '-' + p2(d.getDate())));
-      tr.appendChild(td(it.dev));
-      tr.appendChild(td(it.dur > 0 ? it.dur + ' 天' : '永久'));
-      const st = document.createElement('td');
-      st.innerHTML = it.revoked ? '<span class="badge rev">已撤销</span>' : '<span class="badge ok2">有效</span>';
-      tr.appendChild(st);
-      const op = document.createElement('td'); op.className = 'ops';
-      const bc = document.createElement('button'); bc.className = 'btn-mini'; bc.textContent = '复制';
+
+      // 行 1：序号 · 日期 · 状态 · 按钮
+      const top = document.createElement('div');
+      top.className = 'rec-top';
+      const seq = document.createElement('span');
+      seq.className = 'rec-seq'; seq.textContent = '#' + it.seq;
+      const date = document.createElement('span');
+      date.className = 'rec-date';
+      date.textContent = d.getFullYear() + '-' + p2(d.getMonth()+1) + '-' + p2(d.getDate());
+      const st = document.createElement('span');
+      st.className = 'badge ' + (it.revoked ? 'rev' : 'ok2');
+      st.textContent = it.revoked ? '已撤销' : '有效';
+      const sp = document.createElement('span');
+      sp.className = 'rec-sp';
+      const bc = document.createElement('button');
+      bc.className = 'btn-mini'; bc.textContent = '复制';
       bc.onclick = (function(card){ return function(){ doCopyText(card, this); }; })(it.card);
-      const br = document.createElement('button'); br.className = 'btn-mini danger'; br.style.marginLeft = '6px';
+      const br = document.createElement('button');
+      br.className = 'btn-mini danger'; br.style.marginLeft = '6px';
       br.textContent = it.revoked ? '已撤销' : '撤销';
       br.disabled = !!it.revoked;
       br.onclick = (function(item){ return function(){ doRevoke(item, this); }; })(it);
-      op.appendChild(bc); op.appendChild(br);
-      tr.appendChild(op);
-      body.appendChild(tr);
+      top.append(seq, date, st, sp, bc, br);
+
+      // 行 2：设备码（分组显示）
+      const dev = document.createElement('div');
+      dev.className = 'rec-dev';
+      dev.textContent = groupDev(it.dev);
+
+      // 行 3：期限 · 备注
+      const sub = document.createElement('div');
+      sub.className = 'rec-sub';
+      sub.textContent = (it.dur > 0 ? it.dur + ' 天（激活起算）' : '永久有效') + (it.note ? ' · ' + it.note : '');
+
+      rec.append(top, dev, sub);
+      list.appendChild(rec);
     }
   }
 
@@ -202,7 +278,6 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
     try { renderInfo(await api('/api/issuer/info')); } catch (e) { toast('读取失败：' + e.message, false); }
   }
 
-  /* ---- 操作全部挂 window，供内联 onclick 调用（不依赖脚本尾部绑定顺序） ---- */
   window.doBack = function () {
     if (history.length > 1) history.back();
     else location.href = BASE + '/' + (window.__SCQS__ || '');
@@ -223,7 +298,12 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
   };
 
   window.doForgetKey = async function () {
-    if (!confirm('清除私钥后本机无法再签发（已发的卡密仍有效）。\n如需恢复，重新导入即可。确定清除？')) return;
+    const yes = await dialog({
+      title: '清除私钥',
+      desc: '清除后本机无法再签发（已发的卡密仍有效）。\n如需恢复，重新导入即可。',
+      danger: true
+    });
+    if (!yes) return;
     try {
       await api('/api/issuer/forget', {});
       toast('私钥已清除', true);
@@ -283,7 +363,12 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
   window.doCopyCard = function (btn) { doCopyText($('cardCode').textContent, btn); };
 
   async function doRevoke(it, btn) {
-    if (!confirm('撤销序号 ' + it.seq + '（设备 ' + it.dev + '）的卡密？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。')) return;
+    const yes = await dialog({
+      title: '撤销卡密',
+      desc: '撤销序号 ' + it.seq + '（设备 ' + groupDev(it.dev) + '）？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。',
+      danger: true
+    });
+    if (!yes) return;
     btn.disabled = true;
     try {
       const j = await api('/api/issuer/revoke', { id: it.id, note: (it.note || '') + ' 设备' + it.dev });
@@ -297,9 +382,13 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
   }
 
   async function promptGitHubToken(it) {
-    const token = prompt('撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）：');
+    const token = await dialog({
+      title: '配置 GitHub Token',
+      desc: '撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）。',
+      input: true, placeholder: 'ghp_ 开头'
+    });
     if (!token) { load(); return; }
-    await api('/api/issuer/token', { token });
+    await api('/api/issuer/token', { token: token });
     toast('Token 已保存，请重试撤销', true);
     load();
   }
