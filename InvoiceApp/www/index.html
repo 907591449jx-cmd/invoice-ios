@@ -40,6 +40,23 @@ body{padding-bottom:calc(104px + var(--safe-bottom))}
   color:var(--glass-ink);display:none;
 }
 .user-menu.show{display:block}
+/* 缓存管理弹窗 */
+.cm-mask{position:fixed;inset:0;z-index:300;background:rgba(10,20,32,.34);
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
+  display:none;align-items:center;justify-content:center;padding:24px}
+.cm-mask.show{display:flex}
+.cm-box{width:100%;max-width:320px;padding:20px 18px 16px;border-radius:var(--r-md);
+  background:var(--glass-solid);border:1px solid var(--glass-line);
+  box-shadow:var(--glass-shadow), inset 0 1px 0 var(--glass-hi);color:var(--glass-ink)}
+.cm-title{font-size:16px;font-weight:650;margin-bottom:14px;letter-spacing:-.2px}
+.cm-row{display:flex;align-items:center;justify-content:space-between;padding:9px 0;
+  font-size:14px;color:var(--ink-2);border-bottom:1px solid var(--hair)}
+.cm-row b{font-weight:650;color:var(--glass-ink);font-variant-numeric:tabular-nums}
+.cm-hint{font-size:12.5px;color:var(--ink-3);line-height:1.7;margin:12px 0 16px}
+.cm-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cm-btn{height:42px;border-radius:var(--r-pill);font-size:14px;font-weight:600;
+  background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line)}
+.cm-btn.danger{background:var(--red-soft);color:var(--red);border-color:rgba(255,59,48,.24)}
 /* 左右内边距说明：
    左侧 12px：账号名笔画落在 19px（相对弹窗左缘），是整个菜单最靠左的一条视觉线；
    图标列左侧 9px：图标是 19px 描边图、viewBox 24 内有留白，笔画从 19.8px 起，
@@ -328,7 +345,21 @@ body.is-busy .btn-action::after{display:none}
     <div class="um-mail">{{ email }}</div>
     <a class="um-item" href="{{ base }}/titles{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M14 2.8H7.2A2.2 2.2 0 0 0 5 5v14a2.2 2.2 0 0 0 2.2 2.2h9.6A2.2 2.2 0 0 0 19 19V7.8L14 2.8z"/><path d="M13.8 3v5h5"/><path d="M8.4 13h7.2M8.4 16.4h4.4"/></svg></span>抬头管理</a>
     {% if is_admin %}<a class="um-item" href="/admin{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M12 2.8 4.6 5.9v5.5c0 4.5 3.1 8.6 7.4 9.7 4.3-1.1 7.4-5.2 7.4-9.7V5.9L12 2.8z"/><path d="m9 11.9 2.2 2.2 4-4"/></svg></span>授权管理</a>{% endif %}
+    <button class="um-item" onclick="openCachePanel()"><span class="um-ic"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6.2" rx="7.4" ry="3.2"/><path d="M4.6 6.2v5.6c0 1.8 3.3 3.2 7.4 3.2s7.4-1.4 7.4-3.2V6.2"/><path d="M4.6 11.8v5.6c0 1.8 3.3 3.2 7.4 3.2s7.4-1.4 7.4-3.2v-5.6"/></svg></span>缓存管理</button>
     <button class="um-item danger" onclick="doLogout()"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M10 4.5H6.6A2.1 2.1 0 0 0 4.5 6.6v10.8a2.1 2.1 0 0 0 2.1 2.1H10"/><path d="m14.5 8 4 4-4 4"/><path d="M18.5 12H9"/></svg></span>退出登录</button>
+  </div>
+
+  <div class="cm-mask" id="cacheMask" onclick="closeCachePanel()">
+    <div class="cm-box" onclick="event.stopPropagation()">
+      <div class="cm-title">缓存管理</div>
+      <div class="cm-row"><span>已下载文件</span><b id="cmFiles">—</b></div>
+      <div class="cm-row"><span>占用空间</span><b id="cmSize">—</b></div>
+      <div class="cm-hint">清理只删发票文件和解压包，抬头库、账号、登录状态都会保留。</div>
+      <div class="cm-btns">
+        <button class="cm-btn" type="button" onclick="closeCachePanel()">取消</button>
+        <button class="cm-btn danger" type="button" onclick="doClearCache()">立即清理</button>
+      </div>
+    </div>
   </div>
 </header>
 
@@ -396,14 +427,6 @@ body.is-busy .btn-action::after{display:none}
     </div>
     <div class="log-box" id="logBox"></div>
     <div class="buyer-summary" id="buyerSummary"></div>
-  </div>
-
-  <div class="card">
-    <div class="card-title"><span class="dot"></span>本地存储
-      <span style="margin-left:auto;font-size:12.5px;color:var(--ink-3);font-weight:500" id="storeSize">统计中…</span>
-    </div>
-    <div class="hint" style="margin:0 0 10px">发票文件和解压包都存在这台手机上。清理只删下载内容，抬头库和账号不受影响。</div>
-    <button class="btn-mini danger" type="button" onclick="clearStorage()">清理下载缓存</button>
   </div>
 </div>
 
@@ -1735,23 +1758,39 @@ body.is-busy .btn-action::after{display:none}
     urlList.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
-  // ============ 本地存储 ============
-  async function refreshStorage() {
-    const el = $('storeSize'); if (!el) return;
+  // ============ 缓存管理（头像菜单 → 缓存管理）============
+  function fmtBytes(b) {
+    if (!b) return '0 MB';
+    if (b < 1048576) return (b / 1024).toFixed(0) + ' KB';
+    if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+    return (b / 1073741824).toFixed(2) + ' GB';
+  }
+  async function loadCacheInfo() {
+    const f = $('cmFiles'), z = $('cmSize');
     try {
       const r = await fetch(SC('/api/storage/info'), { credentials: 'same-origin' });
       const j = await r.json();
-      if (!j.ok) { el.textContent = '—'; return; }
-      const mb = (j.bytes / 1048576).toFixed(1);
-      el.textContent = j.files + ' 个文件 · ' + mb + ' MB';
-    } catch (e) { el.textContent = '—'; }
+      if (!j.ok) { if (f) f.textContent = '—'; if (z) z.textContent = '—'; return; }
+      if (f) f.textContent = j.files + ' 个';
+      if (z) z.textContent = fmtBytes(j.bytes);
+    } catch (e) { if (f) f.textContent = '—'; if (z) z.textContent = '—'; }
   }
-  window.clearStorage = async () => {
-    if (!confirm('清理已下载的发票文件和解压包？\n\n抬头库、账号、登录状态都会保留。')) return;
+  window.openCachePanel = () => {
+    const m = document.getElementById('userMenu');
+    if (m) m.classList.remove('show');
+    const mask = $('cacheMask');
+    if (mask) mask.classList.add('show');
+    loadCacheInfo();
+  };
+  window.closeCachePanel = () => {
+    const mask = $('cacheMask');
+    if (mask) mask.classList.remove('show');
+  };
+  window.doClearCache = async () => {
     try {
       const r = await fetch(SC('/api/storage/clear'), { method: 'POST', credentials: 'same-origin' });
       const j = await r.json();
-      if (j.ok) { log('已清理 ' + j.removed + ' 项，本地空间已释放', 'ok'); refreshStorage(); }
+      if (j.ok) { log('已清理 ' + j.removed + ' 项，本地空间已释放', 'ok'); loadCacheInfo(); }
       else log('清理失败', 'err');
     } catch (e) { log('清理出错：' + e.message, 'err'); }
   };
@@ -1895,7 +1934,6 @@ body.is-busy .btn-action::after{display:none}
 
   updateStat({total:0,ok:0,fail:0,amount:0});
   syncPh();
-  refreshStorage();
   log('粘贴发票链接后点“开始处理” · ' + BUILD, 'info');
   log('批量下载工具 by 江枫 JiangFeng08A', 'sign');
 })();
