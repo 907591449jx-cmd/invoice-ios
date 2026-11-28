@@ -681,18 +681,85 @@ class InvoiceRouter {
 
     private func runAmount(jid: String, urls: [String]) {
         updateJob(jid) { $0.state = "running" }
-        var amounts: [String: Any] = [:]
-        var buyers: [String: Any] = [:]
-        var taxIds: [String: Any] = [:]
-        for (i, url) in urls.enumerated() {
-            if jobCancelled(jid) { break }
-            let r = fetcher.resolve(url: url, metaOnly: true)
-            amounts[url] = r?.meta["amount"] ?? NSNull()
-            buyers[url] = r?.meta["buyer"] ?? NSNull()
-            taxIds[url] = r?.meta["tax_id"] ?? NSNull()
-            updateJob(jid) { $0.progress = ["done": i + 1, "total": urls.count] }
+        let total = urls.count
+        let urlBox = URLBox(urls)
+
+        // 1) 跳板预探测（10 路并发）：把 cha.php 这类链接先解成真实地址
+        let probeIdx = urls.indices.filter { fetcher.needsProbe(urls[$0]) }
+        if !probeIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 10)
+            let grp = DispatchGroup()
+            for i in probeIdx {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if let real = self.fetcher.probeRedirect(urls[i]) { urlBox.set(i, real) }
+                }
+            }
+            _ = grp.wait(timeout: .now() + 20)
         }
-        updateJob(jid) { $0.state = "done"; $0.result = ["amounts": amounts, "buyers": buyers, "tax_ids": taxIds] }
+
+        // 2) 分组：诺诺单独限速，其余并发；并发度比下载流程更保守（合计只取元数据）
+        var nuonuoIdx: [Int] = []
+        var otherIdx: [Int] = []
+        for i in urls.indices {
+            if fetcher.classify(urlBox.get(i)) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+        }
+        let throttle = NuonuoThrottle()
+        throttle.primeForBatch(nuonuoIdx.count)
+        let box = AmountBox()
+
+        // 3) 非诺诺来源：4 路并发（比下载少，避免与下载流程叠加打满源站）
+        if !otherIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 4)
+            let grp = DispatchGroup()
+            for i in otherIdx {
+                if jobCancelled(jid) { break }
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    let r = self.fetcher.resolve(url: urlBox.get(i), metaOnly: true)
+                    let done = box.put(urls[i], r)
+                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                }
+            }
+            _ = grp.wait(timeout: .now() + 60)
+        }
+
+        // 4) 诺诺：2 路并发 + 全局限速（这是之前合计失败的根因：没限速被源站拦）
+        if !nuonuoIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 2)
+            let grp = DispatchGroup()
+            for i in nuonuoIdx {
+                if jobCancelled(jid) { break }
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    let r = self.fetcher.resolve(url: urlBox.get(i), metaOnly: true, throttle: throttle)
+                    let done = box.put(urls[i], r)
+                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                }
+            }
+            _ = grp.wait(timeout: .now() + 60)
+        }
+
+        // 5) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
+        let missing = (0..<total).filter { box.amount(of: urls[$0]) == nil }
+        for i in missing {
+            if jobCancelled(jid) { break }
+            Thread.sleep(forTimeInterval: 0.25)
+            let isNN = fetcher.classify(urlBox.get(i)) == "nuonuo"
+            if let r = fetcher.resolve(url: urlBox.get(i), metaOnly: true, throttle: isNN ? throttle : nil),
+               (r.meta["amount"] as? Double) != nil {
+                _ = box.put(urls[i], r)
+            }
+        }
+
+        let snap = box.snapshot()
+        updateJob(jid) {
+            $0.state = "done"
+            $0.result = ["amounts": snap.amounts, "buyers": snap.buyers, "tax_ids": snap.taxIds]
+        }
     }
 
     private func jobStatus(_ jid: String, kind: String) -> HTTPResp {
@@ -996,5 +1063,42 @@ final class RecordBox {
     }
     func get(_ i: Int) -> [String: Any]? {
         lock.lock(); defer { lock.unlock() }; return records[i]
+    }
+}
+
+/// 合计金额的并发结果容器（引用类型，供多个线程安全写入）
+final class AmountBox {
+    private var amounts: [String: Any] = [:]
+    private var buyers: [String: Any] = [:]
+    private var taxIds: [String: Any] = [:]
+    private var completed = 0
+    private let lock = NSLock()
+
+    /// 写入一条取数结果，返回已完成数量
+    func put(_ url: String, _ rec: InvoiceRecord?) -> Int {
+        lock.lock()
+        let meta = rec?.meta ?? [:]
+        let amt = meta["amount"]
+        amounts[url] = (amt is NSNull || amt == nil) ? NSNull() : amt!
+        let b = meta["buyer"]
+        buyers[url] = (b is NSNull || b == nil) ? NSNull() : b!
+        let t = meta["tax_id"]
+        taxIds[url] = (t is NSNull || t == nil) ? NSNull() : t!
+        completed += 1
+        let c = completed
+        lock.unlock()
+        return c
+    }
+
+    /// 该链接是否已拿到金额（重试时只补失败的）
+    func amount(of url: String) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        if let d = amounts[url] as? Double { return d }
+        return nil
+    }
+
+    func snapshot() -> (amounts: [String: Any], buyers: [String: Any], taxIds: [String: Any]) {
+        lock.lock(); defer { lock.unlock() }
+        return (amounts, buyers, taxIds)
     }
 }
