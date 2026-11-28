@@ -151,6 +151,9 @@ textarea:focus{border-color:var(--blue)}
     if (j.activated) {
       el.className = 'status ok';
       t.textContent = '已激活 · 永久有效';
+    } else if (j.reason && j.reason.indexOf('过期') >= 0) {
+      el.className = 'status locked';
+      t.textContent = '卡密已过期 · 输入新卡密即可续期';
     } else if (j.trial_days_left > 0) {
       el.className = 'status trial';
       t.textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
