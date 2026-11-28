@@ -72,6 +72,9 @@ class InvoiceRouter {
         if p == "/api/auth/login" && req.method == "POST" { return authLogin(req) }
         if p == "/api/auth/logout" && req.method == "POST" { return authLogout(req) }
 
+        if p == "/api/license/info" && req.method == "GET" { return licenseInfo() }
+        if p == "/api/license/activate" && req.method == "POST" { return licenseActivate(req) }
+
         if p.hasPrefix("/api/admin/") { return admin(req) }
         if p.hasPrefix("/api/titles/") { return titles(req) }
 
@@ -79,19 +82,31 @@ class InvoiceRouter {
         guard isApproved(email) else { return .json(["ok": false, "error": "账号未授权"], status: 403) }
 
         if p == "/api/classify" && req.method == "POST" { return classifyAPI(req) }
-        if p == "/api/process" && req.method == "POST" { return processAPI(req, email: email) }
+        if p == "/api/process" && req.method == "POST" {
+            if let blocked = licenseBlocked(email) { return blocked }
+            return processAPI(req, email: email)
+        }
         if p.hasPrefix("/api/process/status/") && req.method == "GET" { return jobStatus(String(p.dropFirst("/api/process/status/".count)), kind: "process") }
         if p.hasPrefix("/api/process/cancel/") && req.method == "POST" { return jobCancel(String(p.dropFirst("/api/process/cancel/".count))) }
-        if p == "/api/amount" && req.method == "POST" { return amountAPI(req, email: email) }
+        if p == "/api/amount" && req.method == "POST" {
+            if let blocked = licenseBlocked(email) { return blocked }
+            return amountAPI(req, email: email)
+        }
         if p.hasPrefix("/api/amount/status/") && req.method == "GET" { return jobStatus(String(p.dropFirst("/api/amount/status/".count)), kind: "amount") }
-        if p.hasPrefix("/api/download/") && req.method == "GET" { return downloadAPI(String(p.dropFirst("/api/download/".count)), email: email) }
+        if p.hasPrefix("/api/download/") && req.method == "GET" {
+            if let blocked = licenseBlocked(email) { return blocked }
+            return downloadAPI(String(p.dropFirst("/api/download/".count)), email: email)
+        }
         if p == "/api/pdf2jpg" && req.method == "POST" { return pdf2jpgAPI(req) }
         if p.hasPrefix("/api/kunlun_zip") && req.method == "POST" { return kunlunZipAPI(req) }
         if p == "/api/library" && req.method == "GET" { return libraryList(email: email) }
         if p == "/api/storage/info" && req.method == "GET" { return storageInfo() }
         if p == "/api/storage/clear" && req.method == "POST" { return storageClear() }
         if p.hasPrefix("/api/library/delete/") && req.method == "POST" { return libraryDelete(String(p.dropFirst("/api/library/delete/".count)), email: email) }
-        if p.hasPrefix("/api/library/zip/") && req.method == "GET" { return libraryZip(String(p.dropFirst("/api/library/zip/".count)), email: email) }
+        if p.hasPrefix("/api/library/zip/") && req.method == "GET" {
+            if let blocked = licenseBlocked(email) { return blocked }
+            return libraryZip(String(p.dropFirst("/api/library/zip/".count)), email: email)
+        }
 
         return .json(["ok": false, "error": "不支持的接口"], status: 404)
     }
@@ -104,6 +119,7 @@ class InvoiceRouter {
         else if p == "/login" { p = "/login.html" }
         else if p == "/admin" { p = "/admin.html" }
         else if p == "/titles" { p = "/titles.html" }
+        else if p == "/activate" { p = "/activate.html" }
         if p == "/sw.js" { return .data(Data(), type: "text/javascript", extra: ["Cache-Control": "no-store"]) }
         if p == "/manifest.webmanifest" {
             let m: [String: Any] = [
@@ -201,6 +217,55 @@ class InvoiceRouter {
     private func cookieEmail(_ headers: [String: String]) -> String? {
         guard let c = headers["cookie"], let sid = sidFromCookie(c) else { return nil }
         return sessions()[sid] as? String
+    }
+
+    // MARK: - 授权（卡密）
+
+    /// 授权状态查询：设备码、试用剩余、是否已激活
+    private func licenseInfo() -> HTTPResp {
+        let st = License.state()
+        var d = st.asDict
+        d["ok"] = true
+        return .json(d)
+    }
+
+    /// 激活：提交卡密 → 验签 → 校验设备码 → 落盘
+    private func licenseActivate(_ req: HTTPReq) -> HTTPResp {
+        var card = ""
+        if req.headers["content-type"]?.contains("json") == true {
+            card = jsonBody(req)["card"] as? String ?? ""
+        } else {
+            card = formValue(req, "card")
+        }
+        card = card.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !card.isEmpty else {
+            return .json(["ok": false, "error": "请输入卡密"], status: 400)
+        }
+        let (ok, msg) = License.activate(card: card)
+        guard ok else {
+            return .json(["ok": false, "error": msg], status: 400)
+        }
+        var d = License.state().asDict
+        d["ok"] = true
+        d["message"] = msg
+        return .json(d)
+    }
+
+    /// 受保护功能的授权检查。返回非 nil 表示要拦下来。
+    /// 管理员与试用期内放行；到期或未激活返回 402。
+    private func licenseBlocked(_ email: String) -> HTTPResp? {
+        // 管理员不受限制（自己用不能被锁住）
+        if let key = findUserKey(email), let rec = users()[key] as? [String: Any],
+           rec["admin"] as? Bool == true {
+            return nil
+        }
+        let st = License.state()
+        if st.allowed { return nil }
+        var d = st.asDict
+        d["ok"] = false
+        d["error"] = st.reason.isEmpty ? "需要激活后才能使用" : st.reason
+        d["need_license"] = true
+        return .json(d, status: 402)
     }
 
     // MARK: - 账号
