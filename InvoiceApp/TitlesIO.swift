@@ -1,6 +1,6 @@
 import Foundation
 import CoreFoundation
-import zlib
+import Compression
 
 /// 抬头库的 Excel 导入导出：手写最小 xlsx（ZIP + XML），不依赖第三方库。
 final class TitlesIO {
@@ -333,6 +333,28 @@ final class TitlesIO {
         return out
     }
 
+    /// 导入失败时给出具体原因，避免只报「没有可识别的抬头」
+    static func diagnose(data: Data, filename: String) -> String {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        guard ["xlsx", "xlsm"].contains(ext) else {
+            if ["csv", "txt"].contains(ext) { return "文本文件里没有抬头行" }
+            if ext == "json" { return "JSON 里没有 items 数组" }
+            return "不支持的文件类型 .\(ext)"
+        }
+        guard let entries = unzip(data) else {
+            return "ZIP 打不开（\(data.count) 字节，文件可能损坏）"
+        }
+        guard let key = entries.keys.first(where: { $0.hasPrefix("xl/worksheets/sheet") }) else {
+            let names = entries.keys.sorted().prefix(3).joined(separator: ", ")
+            return "ZIP 里没有工作表（部件：\(names)）"
+        }
+        guard let sheet = String(data: entries[key]!, encoding: .utf8) else {
+            return "工作表无法按文本读取（\(entries[key]!.count) 字节）"
+        }
+        let rowCount = regexAll(sheet, pattern: "<row[^>]*>([\\s\\S]*?)</row>").count
+        return "工作表 \(sheet.count) 字符、\(rowCount) 行，但没解析出名称+税号"
+    }
+
     // MARK: - XML 正则工具
 
     private static func regexAll(_ text: String, pattern: String) -> [String] {
@@ -435,32 +457,34 @@ final class TitlesIO {
             guard dataStart + compSize <= bytes.count else { break }
             let name = String(bytes: bytes[nameStart..<(nameStart + nameLen)], encoding: .utf8) ?? ""
             var content = Data(bytes[dataStart..<(dataStart + compSize)])
-            if method == 8, let inflated = inflateData(content) { content = inflated }
+            if method == 8 {
+                guard let inflated = inflateData(content) else {
+                    pos = dataStart + compSize        // 解压失败：跳过该部件，不把压缩数据当内容
+                    continue
+                }
+                content = inflated
+            }
             if !name.isEmpty { out[name] = content }
             pos = dataStart + compSize
         }
         return out.isEmpty ? nil : out
     }
 
+    /// 解 ZIP 里的 deflate 数据。
+    /// 注意：ZIP 用的是 raw DEFLATE（RFC 1951，无 zlib header），
+    /// 必须用 COMPRESSION_ZLIB（Apple 的这个常量就是 raw DEFLATE），
+    /// 不能用 inflateInit_（那是 RFC 1950 带 header 的格式，会直接报 data error）。
     private static func inflateData(_ data: Data) -> Data? {
-        var input = [UInt8](data)
-        var out = [UInt8](repeating: 0, count: max(data.count * 12, 8192))
-        var stream = z_stream()
-        let ok = input.withUnsafeMutableBufferPointer { inBuf in
-            out.withUnsafeMutableBufferPointer { outBuf -> Bool in
-                stream.next_in = inBuf.baseAddress!
-                stream.avail_in = uInt(inBuf.count)
-                stream.next_out = outBuf.baseAddress!
-                stream.avail_out = uInt(outBuf.count)
-                let st = inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-                guard st == Z_OK else { return false }
-                _ = inflate(&stream, Z_FINISH)
-                inflateEnd(&stream)
-                return true
-            }
+        guard !data.isEmpty else { return nil }
+        let src = [UInt8](data)
+        var cap = max(src.count * 6, 65536)
+        for _ in 0..<5 {
+            var dst = [UInt8](repeating: 0, count: cap)
+            let n = compression_decode_buffer(&dst, cap, src, src.count, nil, COMPRESSION_ZLIB)
+            if n > 0 { return Data(dst.prefix(n)) }
+            cap *= 4
         }
-        guard ok else { return nil }
-        return Data(out.prefix(Int(stream.total_out)))
+        return nil
     }
 
     private static func crc32(_ data: Data) -> UInt32 {
