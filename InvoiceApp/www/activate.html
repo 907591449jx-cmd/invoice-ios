@@ -150,7 +150,9 @@ textarea:focus{border-color:var(--blue)}
     $('devCode').textContent = j.device_code || '--------';
     if (j.activated) {
       el.className = 'status ok';
-      t.textContent = '已激活 · 永久有效';
+      // 限期卡显示剩余天数，永久卡显示「永久有效」
+      t.textContent = j.permanent ? '已激活 · 永久有效'
+        : '已激活 · 剩余 ' + j.days_left + ' 天';
     } else if (j.reason && j.reason.indexOf('过期') >= 0) {
       el.className = 'status locked';
       t.textContent = '卡密已过期 · 输入新卡密即可续期';
