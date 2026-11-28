@@ -25,7 +25,7 @@ class InvoiceRouter {
         var result: [String: Any] = [:]
         var error: String = ""
         var cancel = false
-        var created: Int = 0
+        var created: Int64 = 0
     }
 
     init() {
@@ -659,7 +659,7 @@ class InvoiceRouter {
         let byBuyer = byBuyerRaw == "1" || byBuyerRaw == "true"
         let jid = randomHex(12)
         jobLock.lock()
-        let cutoff = nowMS() - 24 * 3600 * 1000
+        let cutoff: Int64 = nowMS() - 86_400_000
         jobs = jobs.filter { (_, j) in
             let finished = j.state == "done" || j.state == "error"
             return !(finished && j.created > 0 && j.created < cutoff)
@@ -687,6 +687,8 @@ class InvoiceRouter {
         // 提速策略（对齐 Python 版）：预探测跳板并发、非诺诺来源 6 路并发、
         // 诺诺单独 2 路并发 + 全局限速（1.4s 自适应），避免被源站限流。
         let urlBox = URLBox(urls)
+        // 等待上限按条数估算：固定 30s 会把 40 张诺诺的正常批次截断成「已取消」
+        let stageTimeout = max(30, total * 3) + 60
 
         // 1) 预探测跳板链接（cha.php 这类），并发 12 路
         let probeIdx = urls.indices.filter { fetcher.needsProbe(urls[$0]) }
@@ -816,7 +818,7 @@ class InvoiceRouter {
         if urls.isEmpty { return .json(["amounts": [:], "buyers": [:], "tax_ids": [:]]) }
         let jid = randomHex(12)
         jobLock.lock()
-        jobs[jid] = Job(kind: "amount", owner: email, state: "queued")
+        jobs[jid] = Job(kind: "amount", owner: email, state: "queued", created: nowMS())
         jobLock.unlock()
         DispatchQueue.global(qos: .userInitiated).async {
             self.runAmount(jid: jid, urls: urls)
