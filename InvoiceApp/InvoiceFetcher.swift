@@ -357,10 +357,20 @@ class InvoiceFetcher {
             "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
         ]
         let source = classify(url)
-        let base = url.replacingOccurrences(of: ".pdf", with: "", options: .backwards)
-            .replacingOccurrences(of: ".ofd", with: "", options: .backwards)
-            .replacingOccurrences(of: ".xml", with: "", options: .backwards)
-        let seg = (u.path as NSString).lastPathComponent
+        // 拆出 base（去扩展名）和 query：query 必须保留到末尾，
+        // 否则拼成 xxx?sc=1.xml 会 404，只剩原始格式能下
+        let comps = URLComponents(string: url)
+        let rawPath = comps?.path ?? u.path
+        var basePath = rawPath
+        let ext0 = (rawPath as NSString).pathExtension.lowercased()
+        if ["pdf", "ofd", "xml"].contains(ext0) {
+            basePath = String(rawPath.dropLast(ext0.count + 1))
+        }
+        var schemeHost = "\(comps?.scheme ?? "https")://\(comps?.host ?? "")"
+        if let port = comps?.port { schemeHost += ":\(port)" }
+        let querySuffix = (comps?.query).map { "?\($0)" } ?? ""
+        let base = schemeHost + basePath
+        let seg = (rawPath as NSString).lastPathComponent
         if let m = regexFirst(seg, pattern: "[0-9]{15,}") { meta["invoice_no"] = m }
 
         var files: [InvoiceFile] = []
@@ -368,7 +378,7 @@ class InvoiceFetcher {
         let box = DataBox()
         let dlGrp = DispatchGroup()
         let dlSem = DispatchSemaphore(value: 1)
-        let targets: [(String, String)] = [("xml", base + ".xml"), ("pdf", base + ".pdf"), ("ofd", base + ".ofd")]
+        let targets: [(String, String)] = [("xml", base + ".xml" + querySuffix), ("pdf", base + ".pdf" + querySuffix), ("ofd", base + ".ofd" + querySuffix)]
         for (fmt, u) in targets {
             dlSem.wait(); dlGrp.enter()
             DispatchQueue.global(qos: .userInitiated).async {
@@ -387,7 +397,7 @@ class InvoiceFetcher {
             for (k, v) in info { meta[k] = v }
             if !(meta["amount"] is Double) { meta["amount"] = NSNull() }
             xmlOK = meta["amount"] is Double
-            if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml", data: xd)) }
+            if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml" + querySuffix, data: xd)) }
         }
         // XML 拿不到或没解析出金额时，从 PDF 文本层兜底
         if !xmlOK, let pd = pdfData {
@@ -399,8 +409,8 @@ class InvoiceFetcher {
             }
         }
         if !metaOnly {
-            if let d = pdfData { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf", data: d)) }
-            if let d = ofdData { files.append(InvoiceFile(fmt: "ofd", url: base + ".ofd", data: d)) }
+            if let d = pdfData { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf" + querySuffix, data: d)) }
+            if let d = ofdData { files.append(InvoiceFile(fmt: "ofd", url: base + ".ofd" + querySuffix, data: d)) }
         }
         return InvoiceRecord(meta: meta, files: files, source: source == "jss_file" ? "jss" : "sinopec")
     }
@@ -551,40 +561,29 @@ class InvoiceFetcher {
 
     // MARK: - 落盘 + 打包
 
-    func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL) -> Data? {
+    func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL, saveFmts: Set<String>) -> Data? {
         // files 在解析阶段存的是格式名（供日志显示），落盘前清空改为真实文件名
         for i in 0..<manifest.count {
             if (manifest[i]["error"] as? String ?? "").isEmpty { manifest[i]["files"] = [String]() }
         }
-        // 落盘阶段并发下载：所有待下载文件摊平成任务，8 路并发抓取后统一写盘
-        var tasks: [(idx: Int, fmt: String, url: String, seq: Int, buyer: String, amount: Double, no: String)] = []
+        // 摊平下载任务：_files 里可能含「仅用于转图的 PDF」（用户没勾 PDF 时）
+        var tasks: [(idx: Int, fmt: String, url: String)] = []
+        var inline: [(idx: Int, fmt: String, data: Data)] = []
         for i in 0..<manifest.count {
-            let rec = manifest[i]
-            let hasErr = !(rec["error"] as? String ?? "").isEmpty
-            guard !hasErr else { continue }
-            let files = rec["_files"] as? [[String: Any]] ?? []
-            let seq = rec["seq"] as? Int ?? (i + 1)
-            let buyer = (rec["buyer"] as? String ?? "").isEmpty ? "未识别购买方" : (rec["buyer"] as! String)
-            let amount = rec["amount"] as? Double ?? 0
-            let invoiceNo = rec["invoice_no"] as? String ?? ""
-            for f in files {
+            guard (manifest[i]["error"] as? String ?? "").isEmpty else { continue }
+            for f in (manifest[i]["_files"] as? [[String: Any]] ?? []) {
                 guard let fmt = f["fmt"] as? String else { continue }
-                if let b64 = f["data"] as? String, !b64.isEmpty {
-                    // 已有字节（诺诺/昆仑取数时已带），直接写
-                    if let d = Data(base64Encoded: b64), !d.isEmpty {
-                        writeOne(d, idx: i, fmt: fmt, seq: seq, buyer: buyer, amount: amount, no: invoiceNo, out: out, manifest: &manifest)
-                    }
-                    continue
-                }
-                if let url = f["url"] as? String, !url.isEmpty {
-                    tasks.append((i, fmt, url, seq, buyer, amount, invoiceNo))
+                if let b64 = f["data"] as? String, !b64.isEmpty, let d = Data(base64Encoded: b64), !d.isEmpty {
+                    inline.append((i, fmt, d))
+                } else if let u = f["url"] as? String, !u.isEmpty {
+                    tasks.append((i, fmt, u))
                 }
             }
         }
+        let box = SaveBox()
         if !tasks.isEmpty {
             let sem = DispatchSemaphore(value: 8)
             let grp = DispatchGroup()
-            let box = SaveBox()
             for t in tasks {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -595,26 +594,59 @@ class InvoiceFetcher {
                 }
             }
             grp.wait()
-            for (idx, fmt, data) in box.all() {
-                let rec = manifest[idx]
-                let seq = rec["seq"] as? Int ?? (idx + 1)
-                let buyer = (rec["buyer"] as? String ?? "").isEmpty ? "未识别购买方" : (rec["buyer"] as! String)
-                let amount = rec["amount"] as? Double ?? 0
-                let invoiceNo = rec["invoice_no"] as? String ?? ""
-                writeOne(data, idx: idx, fmt: fmt, seq: seq, buyer: buyer, amount: amount, no: invoiceNo, out: out, manifest: &manifest)
-            }
+        }
+        // 落盘：只写用户勾选的格式；同时留一份 PDF 字节供转图
+        var pdfBytes: [Int: Data] = [:]
+        for (idx, fmt, data) in inline + box.all() {
+            let fl = normFmt(fmt)
+            if fl == "pdf" { pdfBytes[idx] = data }
+            guard saveFmts.contains(fl) else { continue }
+            writeOne(data, idx: idx, fmt: fmt, seq: seqOf(manifest, idx), buyer: buyerOf(manifest, idx),
+                     amount: amountOf(manifest, idx), no: noOf(manifest, idx), out: out, manifest: &manifest)
+        }
+        // 勾了图片但源站没图：用 PDF 首页转 JPG 补上
+        for i in 0..<manifest.count {
+            guard manifest[i]["_needJpg"] as? Bool == true else { continue }
+            guard let pd = pdfBytes[i], let jpg = pdfToJpg(pd) else { continue }
+            writeOne(jpg, idx: i, fmt: "jpg", seq: seqOf(manifest, i), buyer: buyerOf(manifest, i),
+                     amount: amountOf(manifest, i), no: noOf(manifest, i), out: out, manifest: &manifest)
         }
         // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
         writeDetailCSV(manifest: manifest, out: out)
         return zipDirectory(out)
     }
 
+    /// 格式归一化：jpg/jpeg/png 统一按 jpg 处理
+    private func normFmt(_ f: String) -> String {
+        let l = f.lowercased()
+        return ["jpg", "jpeg", "png"].contains(l) ? "jpg" : l
+    }
+    /// 子目录名（与网页版一致）
+    private func fmtDir(_ f: String) -> String {
+        switch normFmt(f) {
+        case "pdf": return "PDF"
+        case "xml": return "XML"
+        case "ofd": return "OFD"
+        case "jpg": return "图片"
+        default: return f.uppercased()
+        }
+    }
+
+    private func seqOf(_ m: [[String: Any]], _ i: Int) -> Int { m[i]["seq"] as? Int ?? (i + 1) }
+    private func buyerOf(_ m: [[String: Any]], _ i: Int) -> String {
+        let b = m[i]["buyer"] as? String ?? ""
+        return b.isEmpty ? "未识别购买方" : b
+    }
+    private func amountOf(_ m: [[String: Any]], _ i: Int) -> Double { m[i]["amount"] as? Double ?? 0 }
+    private func noOf(_ m: [[String: Any]], _ i: Int) -> String { m[i]["invoice_no"] as? String ?? "" }
+
     /// 写单个发票文件到按购买方/格式分的目录
     private func writeOne(_ d: Data, idx: Int, fmt: String, seq: Int, buyer: String, amount: Double, no: String, out: URL, manifest: inout [[String: Any]]) {
         let buyerSafe = safeFileName(buyer)
-        let dir = out.appendingPathComponent(buyerSafe).appendingPathComponent(fmt.uppercased(), isDirectory: true)
+        let ext = normFmt(fmt)
+        let dir = out.appendingPathComponent(buyerSafe).appendingPathComponent(fmtDir(fmt), isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let name = String(format: "%02d_%.2f_%@_%@.%@", seq, amount, no, buyerSafe, fmt)
+        let name = String(format: "%02d_%.2f_%@_%@.%@", seq, amount, no, buyerSafe, ext)
         let fileName = safeFileName(name)
         guard (try? d.write(to: dir.appendingPathComponent(fileName))) != nil else { return }
         var cur = manifest[idx]["files"] as? [String] ?? []
