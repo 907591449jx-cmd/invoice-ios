@@ -21,6 +21,9 @@ class InvoiceFetcher {
     private let session: URLSession
     private let noRedirectSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
+    /// 跳板探测缓存：原始链接 -> 真实地址（预探测与解析共用，避免重复请求跳板站）
+    private var probeCache: [String: String] = [:]
+    private let probeLock = NSLock()
     private let nnAPI = "https://nnfp.jss.com.cn/sapi/scan2/getIvcDetailShow.do"
 
     init(work: URL) {
@@ -143,23 +146,28 @@ class InvoiceFetcher {
 
     // MARK: - 统一取数
 
-    func resolve(url: String, metaOnly: Bool = false, progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
+    func resolve(url: String, metaOnly: Bool = false, throttle: NuonuoThrottle? = nil, progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
         let kind = classify(url)
         switch kind {
-        case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly)
+        case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly, throttle: throttle)
         case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
         case "sinopec", "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
         default:
             // 陌生链接：若 path 末尾不是文件扩展名，先探一次跳板拿真实地址
-            if maybeRedirector(url) {
-                if let rec = resolveViaRedirect(url: url, metaOnly: metaOnly) { return rec }
+            if needsProbe(url) {
+                probeLock.lock()
+                let cached = probeCache[url]
+                probeLock.unlock()
+                if let real = cached ?? probeRedirect(url) {
+                    if let rec = resolveKnown(url: real, metaOnly: metaOnly, throttle: throttle) { return rec }
+                }
             }
             return resolveDirect(url: url, metaOnly: metaOnly)
         }
     }
 
     /// path 末尾不是常见发票文件扩展名 → 可能是跳板页，值得探测一次
-    private func maybeRedirector(_ url: String) -> Bool {
+    func needsProbe(_ url: String) -> Bool {
         guard let u = URL(string: url) else { return false }
         let seg = (u.path as NSString).lastPathComponent
         let ext = (seg as NSString).pathExtension.lowercased()
@@ -167,29 +175,42 @@ class InvoiceFetcher {
         return !fileExts.contains(ext)
     }
 
-    /// 探测跳板目标并转交对应解析器（对应 Python 的 _resolve_via_redirect）
-    private func resolveViaRedirect(url: String, metaOnly: Bool) -> InvoiceRecord? {
+    /// 探测跳板链接的真实地址（供批量预探测使用）
+    func probeRedirect(_ url: String) -> String? {
+        probeLock.lock()
+        if let hit = probeCache[url] { probeLock.unlock(); return hit }
+        probeLock.unlock()
         guard let hop = redirectLocation(url) else { return nil }
         let loc = hop.1
         guard !loc.isEmpty else { return nil }
         guard let next = URL(string: loc, relativeTo: URL(string: url))?.absoluteString else { return nil }
         guard next != url else { return nil }
-        let ft = classify(next)
-        var rec: InvoiceRecord?
+        probeLock.lock(); probeCache[url] = next; probeLock.unlock()
+        return next
+    }
+
+    /// 探测跳板目标并转交对应解析器（对应 Python 的 _resolve_via_redirect）
+    private func resolveViaRedirect(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil) -> InvoiceRecord? {
+        guard let next = probeRedirect(url) else { return nil }
+        return resolveKnown(url: next, metaOnly: metaOnly, throttle: throttle)
+    }
+
+    /// 按已知真实地址走对应解析器（不再二次探测）
+    private func resolveKnown(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil) -> InvoiceRecord? {
+        let ft = classify(url)
         switch ft {
-        case "nuonuo": rec = resolveNuonuo(url: next, metaOnly: metaOnly)
-        case "kunlun": rec = resolveKunlun(url: next, metaOnly: metaOnly)
-        case "sinopec", "sinopec_file", "jss_file": rec = resolveSinopecFile(url: next, metaOnly: metaOnly)
-        default: rec = resolveDirect(url: next, metaOnly: metaOnly)
+        case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly, throttle: throttle)
+        case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
+        case "sinopec", "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        default: return resolveDirect(url: url, metaOnly: metaOnly)
         }
-        return rec
     }
 
     // MARK: - 诺诺
 
-    private func resolveNuonuo(url: String, metaOnly: Bool) -> InvoiceRecord? {
+    private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil) -> InvoiceRecord? {
         guard let (invId, taxNo) = nuonuoParams(url) else { return nil }
-        guard let json = nuonuoDetail(invId: invId, taxNo: taxNo) else { return nil }
+        guard let json = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle) else { return nil }
         guard let data = json["data"] as? [String: Any],
               let iv = data["invoiceSimpleVo"] as? [String: Any] else { return nil }
 
@@ -250,7 +271,7 @@ class InvoiceFetcher {
         return nil
     }
 
-    private func nuonuoDetail(invId: String, taxNo: String) -> [String: Any]? {
+    private func nuonuoDetail(invId: String, taxNo: String, throttle: NuonuoThrottle? = nil) -> [String: Any]? {
         let pl = "\(taxNo)%21%21%21\(invId)%21false"
         let body: [String: String] = [
             "paramList": pl,
@@ -260,9 +281,27 @@ class InvoiceFetcher {
             "shortLinkSource": "1"
         ]
         let referer = "https://nnfp.jss.com.cn/scan-invoice/printQrcode?paramList=\(pl.replacingOccurrences(of: "%21", with: "%2521"))"
-        guard let d = postForm(nnAPI, body: body, headers: ["Referer": referer]),
-              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
-        if let status = j["status"] as? String, status == "0000" { return j }
+        for attempt in 0..<3 {
+            throttle?.waitSlot()
+            guard let d = postForm(nnAPI, body: body, headers: ["Referer": referer]),
+                  let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+                Thread.sleep(forTimeInterval: 0.35 + Double(attempt) * 0.35)
+                continue
+            }
+            if let status = j["status"] as? String {
+                if status == "0000" {
+                    throttle?.noteOK()
+                    return j
+                }
+                let msg = j["message"] as? String ?? ""
+                if msg.contains("频繁") || msg.contains("稍后") {
+                    throttle?.noteLimit()
+                    Thread.sleep(forTimeInterval: 0.3 + Double(attempt) * 0.5)
+                    continue
+                }
+            }
+            return nil
+        }
         return nil
     }
 
@@ -325,29 +364,43 @@ class InvoiceFetcher {
         if let m = regexFirst(seg, pattern: "[0-9]{15,}") { meta["invoice_no"] = m }
 
         var files: [InvoiceFile] = []
+        // 三种格式并发下载：一张票 3 个请求从串行 ~3s 降到并发 ~1s
+        let box = DataBox()
+        let dlGrp = DispatchGroup()
+        let dlSem = DispatchSemaphore(value: 1)
+        let targets: [(String, String)] = [("xml", base + ".xml"), ("pdf", base + ".pdf"), ("ofd", base + ".ofd")]
+        for (fmt, u) in targets {
+            dlSem.wait(); dlGrp.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { dlSem.signal(); dlGrp.leave() }
+                if let d = self.downloadBytes(u) { box.put(fmt, d) }
+            }
+        }
+        dlGrp.wait()
+        let xmlData = box.get("xml")
+        let pdfData = box.get("pdf")
+        let ofdData = box.get("ofd")
+
         var xmlOK = false
-        if let xmlData = downloadBytes(base + ".xml"), let text = String(data: xmlData, encoding: .utf8) {
+        if let xd = xmlData, let text = String(data: xd, encoding: .utf8) {
             let info = parseXML(text)
             for (k, v) in info { meta[k] = v }
             if !(meta["amount"] is Double) { meta["amount"] = NSNull() }
             xmlOK = meta["amount"] is Double
-            if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml", data: xmlData)) }
+            if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml", data: xd)) }
         }
         // XML 拿不到或没解析出金额时，从 PDF 文本层兜底
-        var pdfData: Data?
-        if !metaOnly || !xmlOK {
-            pdfData = downloadBytes(base + ".pdf")
-        }
         if !xmlOK, let pd = pdfData {
             let info = parseInvoicePDF(pd)
             for (k, v) in info {
-                if let n = v as? NSNull { _ = n; continue }
+                if v is NSNull { continue }
                 if let s = v as? String, s.isEmpty { continue }
                 meta[k] = v
             }
         }
         if !metaOnly {
             if let d = pdfData { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf", data: d)) }
+            if let d = ofdData { files.append(InvoiceFile(fmt: "ofd", url: base + ".ofd", data: d)) }
         }
         return InvoiceRecord(meta: meta, files: files, source: source == "jss_file" ? "jss" : "sinopec")
     }
@@ -499,38 +552,74 @@ class InvoiceFetcher {
     // MARK: - 落盘 + 打包
 
     func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL) -> Data? {
+        // files 在解析阶段存的是格式名（供日志显示），落盘前清空改为真实文件名
+        for i in 0..<manifest.count {
+            if (manifest[i]["error"] as? String ?? "").isEmpty { manifest[i]["files"] = [String]() }
+        }
+        // 落盘阶段并发下载：所有待下载文件摊平成任务，8 路并发抓取后统一写盘
+        var tasks: [(idx: Int, fmt: String, url: String, seq: Int, buyer: String, amount: Double, no: String)] = []
         for i in 0..<manifest.count {
             let rec = manifest[i]
             let hasErr = !(rec["error"] as? String ?? "").isEmpty
             guard !hasErr else { continue }
             let files = rec["_files"] as? [[String: Any]] ?? []
             let seq = rec["seq"] as? Int ?? (i + 1)
-            let buyer = (rec["buyer"] as? String ?? "").isEmpty
-                ? "未识别购买方"
-                : (rec["buyer"] as! String)
-            let buyerSafe = safeFileName(buyer)
+            let buyer = (rec["buyer"] as? String ?? "").isEmpty ? "未识别购买方" : (rec["buyer"] as! String)
             let amount = rec["amount"] as? Double ?? 0
             let invoiceNo = rec["invoice_no"] as? String ?? ""
-            var saved: [String] = []
             for f in files {
                 guard let fmt = f["fmt"] as? String else { continue }
-                var bytes: Data?
-                if let b64 = f["data"] as? String, !b64.isEmpty { bytes = Data(base64Encoded: b64) }
-                if bytes == nil, let url = f["url"] as? String, !url.isEmpty { bytes = downloadBytes(url) }
-                guard let d = bytes, !d.isEmpty else { continue }
-                let dir = out.appendingPathComponent(buyerSafe).appendingPathComponent(fmt.uppercased(), isDirectory: true)
-                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                let name = String(format: "%02d_%.2f_%@_%@.%@", seq, amount, invoiceNo, buyerSafe, fmt)
-                let fileName = safeFileName(name)
-                if (try? d.write(to: dir.appendingPathComponent(fileName))) != nil {
-                    saved.append(fileName)
+                if let b64 = f["data"] as? String, !b64.isEmpty {
+                    // 已有字节（诺诺/昆仑取数时已带），直接写
+                    if let d = Data(base64Encoded: b64), !d.isEmpty {
+                        writeOne(d, idx: i, fmt: fmt, seq: seq, buyer: buyer, amount: amount, no: invoiceNo, out: out, manifest: &manifest)
+                    }
+                    continue
+                }
+                if let url = f["url"] as? String, !url.isEmpty {
+                    tasks.append((i, fmt, url, seq, buyer, amount, invoiceNo))
                 }
             }
-            manifest[i]["files"] = saved
+        }
+        if !tasks.isEmpty {
+            let sem = DispatchSemaphore(value: 8)
+            let grp = DispatchGroup()
+            let box = SaveBox()
+            for t in tasks {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if let d = self.downloadBytes(t.url, maxRetries: 2), !d.isEmpty {
+                        box.add(t.idx, t.fmt, d)
+                    }
+                }
+            }
+            grp.wait()
+            for (idx, fmt, data) in box.all() {
+                let rec = manifest[idx]
+                let seq = rec["seq"] as? Int ?? (idx + 1)
+                let buyer = (rec["buyer"] as? String ?? "").isEmpty ? "未识别购买方" : (rec["buyer"] as! String)
+                let amount = rec["amount"] as? Double ?? 0
+                let invoiceNo = rec["invoice_no"] as? String ?? ""
+                writeOne(data, idx: idx, fmt: fmt, seq: seq, buyer: buyer, amount: amount, no: invoiceNo, out: out, manifest: &manifest)
+            }
         }
         // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
         writeDetailCSV(manifest: manifest, out: out)
         return zipDirectory(out)
+    }
+
+    /// 写单个发票文件到按购买方/格式分的目录
+    private func writeOne(_ d: Data, idx: Int, fmt: String, seq: Int, buyer: String, amount: Double, no: String, out: URL, manifest: inout [[String: Any]]) {
+        let buyerSafe = safeFileName(buyer)
+        let dir = out.appendingPathComponent(buyerSafe).appendingPathComponent(fmt.uppercased(), isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let name = String(format: "%02d_%.2f_%@_%@.%@", seq, amount, no, buyerSafe, fmt)
+        let fileName = safeFileName(name)
+        guard (try? d.write(to: dir.appendingPathComponent(fileName))) != nil else { return }
+        var cur = manifest[idx]["files"] as? [String] ?? []
+        if !cur.contains(fileName) { cur.append(fileName) }
+        manifest[idx]["files"] = cur
     }
 
     /// 生成明细表 CSV（对应原项目的 xlsx，字段一致）
@@ -729,5 +818,81 @@ class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
                     completionHandler: @escaping (URLRequest?) -> Void) {
         // 传 nil = 不跟随，直接把 3xx 响应交给调用方
         completionHandler(nil)
+    }
+}
+
+/// 诺诺接口全局限速器：自适应调整间隔，被限流就放慢、连续成功就慢慢提速。
+/// 对应 Python 的 _nn_wait_slot / _nn_note_limit / _nn_note_ok。
+class NuonuoThrottle {
+    private let lock = NSLock()
+    private var interval: Double
+    private var nextSlot: Double = 0
+    private var penalized = false
+    private let minInterval: Double
+    private let maxInterval: Double
+
+    init(interval: Double = 1.4, minInterval: Double = 0.45, maxInterval: Double = 1.7) {
+        self.interval = interval
+        self.minInterval = minInterval
+        self.maxInterval = maxInterval
+    }
+
+    /// 按批大小设置起始速率：短批用快档，长批用安全档（对应 Python 的 _base 逻辑）
+    func primeForBatch(_ count: Int) {
+        lock.lock()
+        // 没被限流过就用批大小对应的档位；被罚过则沿用当前慢档
+        if !penalized { interval = count <= 14 ? 0.45 : 1.4 }
+        penalized = false
+        lock.unlock()
+    }
+
+    func waitSlot() {
+        lock.lock()
+        let now = Date().timeIntervalSince1970
+        let slot = max(now, nextSlot)
+        nextSlot = slot + interval
+        lock.unlock()
+        let wait = slot - now
+        if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+    }
+
+    /// 收到「请求频繁」：整体降速并推后时间片
+    func noteLimit() {
+        lock.lock()
+        penalized = true
+        interval = min(maxInterval, interval * 1.25)
+        nextSlot = max(nextSlot, Date().timeIntervalSince1970 + interval * 2)
+        lock.unlock()
+    }
+
+    /// 请求成功：缓慢提速
+    func noteOK() {
+        lock.lock()
+        interval = max(minInterval, interval * 0.99)
+        lock.unlock()
+    }
+}
+
+/// 并发下载结果的线程安全容器（避免逃逸闭包捕获可变局部变量）
+final class DataBox {
+    private var store: [String: Data] = [:]
+    private let lock = NSLock()
+    func put(_ key: String, _ value: Data) {
+        lock.lock(); store[key] = value; lock.unlock()
+    }
+    func get(_ key: String) -> Data? {
+        lock.lock(); defer { lock.unlock() }; return store[key]
+    }
+}
+
+/// 并发落盘结果容器：收集已下载文件，最后统一写入 manifest
+final class SaveBox {
+    private var items: [(idx: Int, fmt: String, data: Data)] = []
+    private let lock = NSLock()
+    func add(_ idx: Int, _ fmt: String, _ data: Data) {
+        lock.lock(); items.append((idx, fmt, data)); lock.unlock()
+    }
+    func all() -> [(idx: Int, fmt: String, data: Data)] {
+        lock.lock(); defer { lock.unlock() }; return items
     }
 }
