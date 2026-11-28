@@ -368,7 +368,8 @@ final class TitlesIO {
             let crc = crc32(content)
             let offset = UInt32(out.length)
             var local = Data()
-            local.append(contentsOf: [0x50, 0x4B, 0x03, 0x04])
+            // sig(4) + versionNeeded(2) + flags(2) + method(2) + time(2) + date(2)
+            local.append(contentsOf: [0x50, 0x4B, 0x03, 0x04, 20, 0, 0, 0, 0, 0])
             local.append(contentsOf: zipTime)
             var cr = crc.littleEndian
             var sz = UInt32(content.count).littleEndian
@@ -387,8 +388,8 @@ final class TitlesIO {
         for c in central {
             let nameData = Data(c.name.utf8)
             var cd = Data()
-            cd.append(contentsOf: [0x50, 0x4B, 0x01, 0x02])
-            cd.append(contentsOf: [20, 0, 20, 0])
+            // sig(4) + versionMadeBy(2) + versionNeeded(2) + flags(2) + method(2) + time(2) + date(2)
+            cd.append(contentsOf: [0x50, 0x4B, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 0, 0])
             cd.append(contentsOf: zipTime)
             var cr = c.crc.littleEndian, sz = c.size.littleEndian, off = c.offset.littleEndian
             var nl = UInt16(nameData.count).littleEndian
