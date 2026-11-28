@@ -16,8 +16,9 @@ targets:
       - name: License card interop selftest
         script: |
           set -e
-          # 显式指定 macOS 目标，避免继承 iOS 交叉编译的目标三元组
-          swiftc -target arm64-apple-macosx14.0 \
+          # 用 xcrun 拿到 macOS SDK 与工具链，避开 iOS 交叉编译的目标三元组
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          swiftc -sdk "$SDK" \
             -o "${TMPDIR:-/tmp}/lic_selftest" \
             "${SRCROOT}/InvoiceApp/LicenseSelfTest.swift" \
             "${SRCROOT}/tools/selftest/main.swift"
