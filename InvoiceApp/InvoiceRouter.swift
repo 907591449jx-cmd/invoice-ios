@@ -429,6 +429,25 @@ class InvoiceRouter {
         return .json(["ok": true, "unmatched": unmatched, "mismatch": mismatch])
     }
 
+    /// 把取数结果转成前端要的扁平记录
+    private func buildRecord(idx: Int, url: String, rec: InvoiceRecord?) -> [String: Any] {
+        var out: [String: Any] = ["url": url, "idx": idx, "error": ""]
+        guard let r = rec else {
+            out["error"] = "取数失败"
+            out["files"] = []
+            return out
+        }
+        for (k, v) in r.meta {
+            if v is NSNull { continue }
+            out[k] = v
+        }
+        out["files"] = r.files.map { $0.fmt.uppercased() }
+        out["source"] = r.source
+        if let err = r.meta["error"] as? String, !err.isEmpty { out["error"] = err }
+        out["_files"] = r.files.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
+        return out
+    }
+
     // MARK: - 取数接口
 
     private func formValue(_ req: HTTPReq, _ key: String) -> String {
@@ -475,38 +494,115 @@ class InvoiceRouter {
         let token = randomHex(10)
         let out = work.appendingPathComponent(token, isDirectory: true)
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
-        var manifest: [[String: Any]] = []
         let total = urls.count
-        for (i, url) in urls.enumerated() {
-            if jobCancelled(jid) { break }
-            // 前端要的是扁平字段：idx/source/invoice_no/amount/buyer/tax_id/seller/error/files
-            var rec: [String: Any] = ["url": url, "idx": i + 1, "error": ""]
-            let result = fetcher.resolve(url: url, progress: nil)
-            if let r = result {
-                for (k, v) in r.meta {
-                    if let n = v as? NSNull { _ = n; continue }
-                    rec[k] = v
+
+        // 提速策略（对齐 Python 版）：预探测跳板并发、非诺诺来源 6 路并发、
+        // 诺诺单独 2 路并发 + 全局限速（1.4s 自适应），避免被源站限流。
+        let urlBox = URLBox(urls)
+
+        // 1) 预探测跳板链接（cha.php 这类），并发 12 路
+        let probeIdx = urls.indices.filter { fetcher.needsProbe(urls[$0]) }
+        if !probeIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 12)
+            let grp = DispatchGroup()
+            for i in probeIdx {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if let real = self.fetcher.probeRedirect(urls[i]) { urlBox.set(i, real) }
                 }
-                rec["files"] = r.files.map { $0.fmt.uppercased() }
-                rec["source"] = r.source
-                if let err = r.meta["error"] as? String, !err.isEmpty { rec["error"] = err }
-                rec["_files"] = r.files.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
-            } else {
-                rec["error"] = "取数失败"
             }
-            manifest.append(rec)
-            updateJob(jid) { $0.progress = ["done": i + 1, "total": total] }
+            _ = grp.wait(timeout: .now() + 8)
         }
-        // 落盘 + 打包（saveAndPack 会把 _files 里的二进制写成文件，并回填真实文件名）
+
+        // 2) 分组：诺诺单独限速，其他来源并发
+        var nuonuoIdx: [Int] = []
+        var otherIdx: [Int] = []
+        for i in urls.indices {
+            if fetcher.classify(urlBox.get(i)) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+        }
+        let throttle = NuonuoThrottle()
+        throttle.primeForBatch(nuonuoIdx.count)
+        let recBox = RecordBox(count: total)
+
+        // 3) 非诺诺来源：6 路并发（对石化/直链足够快，又不触发站点限流）
+        if !otherIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 6)
+            let grp = DispatchGroup()
+            for i in otherIdx {
+                if jobCancelled(jid) { break }
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    let r = self.fetcher.resolve(url: urlBox.get(i))
+                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r))
+                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                }
+            }
+            _ = grp.wait(timeout: .now() + 30)
+        }
+
+        // 4) 诺诺：2 路并发 + 全局限速（限速器内部会 sleep，天然控速）
+        if !nuonuoIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 2)
+            let grp = DispatchGroup()
+            for i in nuonuoIdx {
+                if jobCancelled(jid) { break }
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    let r = self.fetcher.resolve(url: urlBox.get(i), throttle: throttle)
+                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r))
+                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                }
+            }
+            _ = grp.wait(timeout: .now() + 30)
+        }
+
+        // 5) 首轮失败的重试一次（网络抖动/瞬时限流多数能救回）
+        let failedIdx = (0..<total).filter { i in
+            guard let r = recBox.get(i) else { return true }
+            return !(r["error"] as? String ?? "").isEmpty
+        }
+        if !failedIdx.isEmpty && !jobCancelled(jid) {
+            for i in failedIdx {
+                if jobCancelled(jid) { break }
+                Thread.sleep(forTimeInterval: 0.25)
+                let isNuonuo = fetcher.classify(urlBox.get(i)) == "nuonuo"
+                if let rec = fetcher.resolve(url: urlBox.get(i), throttle: isNuonuo ? throttle : nil) {
+                    let built = buildRecord(idx: i + 1, url: urls[i], rec: rec)
+                    if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
+                }
+            }
+        }
+        var records: [[String: Any]?] = []
+        for i in 0..<total { records.append(recBox.get(i)) }
+
+        // 按原顺序整理（取消时没跑到的补一条「已取消」，让用户知道剩下没处理）
+        var manifest: [[String: Any]] = []
+        for i in 0..<total {
+            if let r = records[i] {
+                manifest.append(r)
+            } else {
+                manifest.append(["url": urls[i], "idx": i + 1, "error": "已取消", "files": []])
+            }
+        }
+        // 落盘 + 打包：序号必须在下盘前算好，否则文件名用的是数组下标（含失败项）会和列表错位
         var saved = manifest
+        var seqCounter = 0
+        for i in 0..<saved.count {
+            if (saved[i]["error"] as? String ?? "").isEmpty {
+                seqCounter += 1
+                saved[i]["seq"] = seqCounter
+            } else {
+                saved[i].removeValue(forKey: "seq")
+            }
+        }
         let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out)
-        // 前端要的 manifest：去掉内部 _files，补上成功序号 seq
-        var seq = 0
+        // 前端要的 manifest：去掉内部 _files
         var publicManifest: [[String: Any]] = []
         for var m in saved {
             m.removeValue(forKey: "_files")
-            let hasErr = !(m["error"] as? String ?? "").isEmpty
-            if hasErr { m.removeValue(forKey: "seq") } else { seq += 1; m["seq"] = seq }
             publicManifest.append(m)
         }
         let ok = publicManifest.filter { ($0["error"] as? String ?? "").isEmpty }.count
@@ -705,4 +801,36 @@ class InvoiceRouter {
     }
 
     private func nowMS() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+}
+
+/// 并发场景下的 URL 列表容器（引用类型，避免逃逸闭包捕获可变局部变量）
+final class URLBox {
+    private var items: [String]
+    private let lock = NSLock()
+    init(_ urls: [String]) { items = urls }
+    func get(_ i: Int) -> String { lock.lock(); defer { lock.unlock() }; return items[i] }
+    func set(_ i: Int, _ v: String) { lock.lock(); items[i] = v; lock.unlock() }
+}
+
+/// 并发场景下的记录容器 + 进度计数
+final class RecordBox {
+    private var records: [[String: Any]?]
+    private var completed = 0
+    private let lock = NSLock()
+    init(count: Int) { records = Array(repeating: nil, count: count) }
+    /// 写入一条并返回已完成数量
+    func put(_ i: Int, _ rec: [String: Any]) -> Int {
+        lock.lock()
+        records[i] = rec
+        completed += 1
+        let c = completed
+        lock.unlock()
+        return c
+    }
+    func set(_ i: Int, _ rec: [String: Any]) {
+        lock.lock(); records[i] = rec; lock.unlock()
+    }
+    func get(_ i: Int) -> [String: Any]? {
+        lock.lock(); defer { lock.unlock() }; return records[i]
+    }
 }
