@@ -963,7 +963,10 @@ class InvoiceRouter {
     private func titlesExport() -> HTTPResp {
         let items = titlesData()["items"] as? [[String: Any]] ?? []
         let rows = items.map { (name: $0["name"] as? String ?? "", tax: $0["tax_id"] as? String ?? "") }
-        let data = TitlesIO.makeXlsx(rows: rows)
+        // 用随包的网页版 xlsx 作模板：结构与网页版完全一致，iOS 预览不会报 912
+        let tpl = Bundle.main.url(forResource: "tpl", withExtension: "xlsx", subdirectory: "data")
+            .flatMap { try? Data(contentsOf: $0) }
+        let data = TitlesIO.makeXlsx(rows: rows, template: tpl)
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd"
         let name = "抬头库_\(f.string(from: Date())).xlsx"
