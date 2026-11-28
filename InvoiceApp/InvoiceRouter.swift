@@ -838,7 +838,8 @@ class InvoiceRouter {
         }
         let pairs = TitlesIO.parse(data: file.data, filename: file.name)
         guard !pairs.isEmpty else {
-            return .json(["ok": false, "error": "文件里没有可识别的抬头数据"], status: 400)
+            let note = TitlesIO.diagnose(data: file.data, filename: file.name)
+            return .json(["ok": false, "error": "文件里没有可识别的抬头数据（\(note)）"], status: 400)
         }
         guard pairs.count <= 5000 else {
             return .json(["ok": false, "error": "单次最多导入 5000 条"], status: 400)
