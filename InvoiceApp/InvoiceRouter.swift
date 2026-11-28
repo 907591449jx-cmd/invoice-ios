@@ -88,6 +88,7 @@ class InvoiceRouter {
             case ("/api/issuer/token", "POST"): return issuerToken(req)
             case ("/api/issuer/issue", "POST"): return issuerIssue(req)
             case ("/api/issuer/revoke", "POST"): return issuerRevoke(req)
+            case ("/api/issuer/delete", "POST"): return issuerDelete(req)
             default: return .json(["ok": false, "error": "不支持的接口"], status: 404)
             }
         }
@@ -311,6 +312,13 @@ class InvoiceRouter {
         let j = jsonBody(req)
         let (ok, msg) = Issuer.revoke(id: j["id"] as? String ?? "",
                                       note: j["note"] as? String ?? "")
+        return .json(["ok": ok, ok ? "message" : "error": msg], status: ok ? 200 : 400)
+    }
+
+    /// 删除一条签发记录（只清本机台账，不影响 GitHub 上的撤销黑名单）
+    private func issuerDelete(_ req: HTTPReq) -> HTTPResp {
+        let j = jsonBody(req)
+        let (ok, msg) = Issuer.deleteRecord(id: j["id"] as? String ?? "")
         return .json(["ok": ok, ok ? "message" : "error": msg], status: ok ? 200 : 400)
     }
 
