@@ -90,6 +90,55 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        // MARK: - JS 弹窗代理（alert / confirm / prompt）
+        //
+        // 关键：设置了 uiDelegate 就必须实现这三个方法，否则原生弹窗不显示、
+        // completionHandler 永不回调，JS 里 confirm() 会永久卡死 —— 表现就是
+        // 按钮点了毫无反应。这里统一用 UIAlertController 显示。
+
+        private func topVC() -> UIViewController? {
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return nil }
+            var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController
+                ?? scene.windows.first?.rootViewController
+            while let presented = top?.presentedViewController { top = presented }
+            return top
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping () -> Void) {
+            DispatchQueue.main.async {
+                let ac = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                ac.addAction(UIAlertAction(title: "好的", style: .default) { _ in completionHandler() })
+                self.topVC()?.present(ac, animated: true) { }
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (Bool) -> Void) {
+            DispatchQueue.main.async {
+                let ac = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                ac.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+                ac.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+                self.topVC()?.present(ac, animated: true) { }
+            }
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                     defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (String?) -> Void) {
+            DispatchQueue.main.async {
+                let ac = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+                ac.addTextField { $0.text = defaultText }
+                ac.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+                ac.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+                    completionHandler(ac.textFields?.first?.text)
+                })
+                self.topVC()?.present(ac, animated: true) { }
+            }
+        }
+
         @available(iOS 14.5, *)
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
             download.delegate = self
