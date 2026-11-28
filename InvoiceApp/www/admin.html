@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="授权管理">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="{{ base }}/manifest.webmanifest{{ qs }}">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ base }}/icon-180.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<link rel="stylesheet" href="{{ base }}/static/glass.css{{ qs }}{{ '&' if qs else '?' }}v={{ build }}">
+<script src="{{ base }}/static/nav.js{{ qs }}{{ '&' if qs else '?' }}v={{ build }}" defer></script>
+<link rel="icon" href="{{ base }}/icon-192.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<title>授权管理 · 电票通</title>
+<style>
+/* —— 授权管理页专属样式（公共顶栏 / 卡片 / 输入 / 按钮 / 弹层见 glass.css） —— */
+.wrap{max-width:640px;margin:0 auto;padding:15px 14px 40px}
+.card{padding:17px 16px;margin-bottom:13px}
+#loginCard{padding:22px 20px}
+#mInput{margin-bottom:6px}
+
+/* 统计三宫格：数字在上、标签在下，两行都垂直居中；三格等宽等高 */
+.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:12px}
+.sum-i{
+  min-width:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  height:58px;padding:0 4px;border-radius:18px;
+  background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(238,247,255,.78) 100%);
+  -webkit-backdrop-filter:blur(20px) saturate(175%);backdrop-filter:blur(20px) saturate(175%);
+  border:1px solid rgba(255,255,255,.92);
+  box-shadow:inset 0 1px 0 #fff, 0 10px 22px -14px rgba(16,42,74,.38);
+}
+.sum-i b{font-size:20px;font-weight:650;line-height:1.06;letter-spacing:-.6px;
+  color:var(--accent-ink);font-variant-numeric:tabular-nums}
+.sum-i span{font-size:11px;line-height:1.15;letter-spacing:.2px;color:var(--ink-3);white-space:nowrap}
+.sum-i.w{background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(255,247,235,.82) 100%)}
+.sum-i.w b{color:var(--orange)}
+.sum-i.g{background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(239,251,245,.82) 100%)}
+.sum-i.g b{color:var(--green)}
+@media (prefers-color-scheme: dark){
+  .sum-i{background:linear-gradient(180deg,rgba(46,52,62,.80) 0%,rgba(26,30,37,.68) 100%);
+    border-color:rgba(255,255,255,.10);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.10), 0 10px 22px -14px rgba(0,0,0,.9)}
+  .sum-i.w{background:linear-gradient(180deg,rgba(56,46,34,.80) 0%,rgba(32,27,20,.68) 100%)}
+  .sum-i.g{background:linear-gradient(180deg,rgba(34,56,46,.80) 0%,rgba(20,32,26,.68) 100%)}
+  .tab.on{border-color:rgba(255,255,255,.12);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+}
+@media (max-width:340px){
+  .sum{gap:7px}
+  .sum-i{height:54px;border-radius:16px}
+  .sum-i b{font-size:18px}
+  .sum-i span{font-size:10.5px;letter-spacing:0}
+}
+/* 分段切换：玻璃胶囊 */
+.tabs{display:flex;gap:4px;margin-bottom:11px;padding:4px;border-radius:var(--r-pill);
+  background:var(--track);border:1px solid var(--track-line);
+  box-shadow:var(--field-inset)}
+.tab{flex:1;height:36px;border-radius:var(--r-pill);background:transparent;
+  color:var(--ink-3);font-size:14px;font-weight:600;
+  transition:background .2s ease,color .2s ease,box-shadow .2s ease}
+.tab.on{background:var(--accent-fill);color:var(--accent-ink);
+  box-shadow:inset 0 1px 0 #fff, 0 6px 14px -6px rgba(60,140,205,.5)}
+.tab i{display:inline-block;margin-left:5px;background:var(--red);color:#fff;font-size:11px;
+  font-style:normal;padding:1px 6px;border-radius:9px;vertical-align:1px}
+.tab i:empty{display:none}
+
+/* 用户行 */
+.u{padding:14px 2px;border-bottom:1px solid var(--hair)}
+.u:last-child{border-bottom:none}
+.u-hd{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.u .em{flex:1;min-width:0;font-weight:600;font-size:15px;color:var(--ink);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{font-size:12px;font-weight:600;padding:3px 9px;border-radius:var(--r-pill);white-space:nowrap}
+.badge.ok{background:var(--green-soft);color:var(--green)}
+.badge.wait{background:var(--orange-soft);color:var(--orange)}
+.badge.adm{background:var(--blue-soft);color:var(--blue)}
+.badge.ban{background:var(--red-soft);color:var(--red)}
+.u .note{font-size:13px;color:var(--orange);font-weight:500;margin-bottom:6px}
+.u .meta{font-size:13px;color:var(--ink-3);margin-bottom:10px;line-height:1.7}
+.u .meta b{color:var(--ink-2);font-weight:600}
+.u-btns{display:flex;gap:6px;flex-wrap:wrap}
+.u-btns button{flex:1 1 calc(50% - 3px);min-width:0;padding:10px 6px;border-radius:var(--r-pill);
+  font-size:13px;font-weight:600;background:var(--track);color:var(--ink-2);
+  border:1px solid var(--track-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.45)}
+.u-btns button.ok-b{background:var(--green-soft);color:var(--green);border-color:rgba(52,199,89,.3)}
+.u-btns button.warn-b{background:var(--orange-soft);color:var(--orange);border-color:rgba(255,149,0,.28)}
+.u-btns button.del{background:var(--red-soft);color:var(--red);border-color:rgba(255,59,48,.26)}
+.empty{text-align:center;color:var(--ink-3);font-size:13px;padding:30px 0}
+</style>
+</head>
+<body>
+<header class="header">
+  <div class="header-inner">
+    <svg viewBox="0 0 24 24"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10h7c-.53 4.12-3.28 7.79-7 8.94V11H5V6.3l7-3.11V11z"/></svg>
+    <h1>授权管理</h1>
+  </div>
+  <div class="hacts">
+    <a class="hbtn" href="/{{ qs }}">返回</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card" id="loginCard">
+    <div class="err" id="err"></div>
+    <label>管理员账号</label>
+    <input id="em" type="text" autocomplete="username" placeholder="管理员账号">
+    <label>密码</label>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="管理员密码">
+    <button class="btn" onclick="login()">登录后台</button>
+  </div>
+
+  <div id="panel" style="display:none">
+    <div class="sum">
+      <div class="sum-i"><b id="sOk">0</b><span>已授权</span></div>
+      <div class="sum-i w"><b id="sPend">0</b><span>待审核</span></div>
+      <div class="sum-i g"><b id="sUse">0</b><span>近 7 天活跃</span></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab" id="tab-pend" onclick="setTab('pend')">待审核<i id="pendN"></i></button>
+      <button class="tab on" id="tab-ok" onclick="setTab('ok')">已授权</button>
+      <button class="tab" id="tab-all" onclick="setTab('all')">全部</button>
+    </div>
+
+    <div class="card" style="padding:9px 11px;border-radius:20px">
+      <input id="search" style="margin:0;height:42px;border-radius:14px" placeholder="搜索账号或备注" oninput="renderList()">
+    </div>
+
+    <div class="card" style="padding:4px 16px">
+      <div id="list"></div>
+    </div>
+
+    <div class="foot">
+      管理员：<span id="who"></span> · <a href="#" onclick="logout();return false">退出登录</a><br>
+      批量下载工具 by 江枫 JiangFeng08A
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-mask" onclick="closeModal(null)"></div>
+  <div class="modal-box">
+    <div class="modal-t" id="mTitle"></div>
+    <div class="modal-d" id="mDesc"></div>
+    <input id="mInput" type="text" autocomplete="off" placeholder="">
+    <div class="modal-btns">
+      <button onclick="closeModal(null)">取消</button>
+      <button class="pri" id="mOk" onclick="submitModal()">确定</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  window.__SCQS__ = "{{ qs }}";
+  /* 首屏由服务端直出：不再先请求 /api/auth/me 再请求用户列表 */
+  window.__WHO__ = {{ (who or '')|tojson }};
+  window.__INIT_USERS__ = {{ (init_users|tojson) if init_users else 'null' }};
+  const BASE = '{{ base }}';
+  const SC = p => BASE + p + (window.__SCQS__ || '');
+  const $ = id => document.getElementById(id);
+  let ALL = [], TAB = 'ok';
+  let SIG = '';   // 数据指纹：静默校对时只有真变了才重绘
+  const sigOf = x => { try { return JSON.stringify(x); } catch (e) { return ''; } };
+
+  async function api(url, method, body) {
+    // 网络挂起时不能让页面一直等，10 秒后主动放弃并给出提示
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const r = await fetch(SC(url), {
+        method: method || 'GET',
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+        signal: ctl.signal
+      });
+      let j = {};
+      try { j = await r.json(); } catch (e) {}
+      // 会话失效 / 被网关拦截：明确提示，不再静默卡住
+      if (r.status === 401) j.error = j.error || '登录已失效，请重新登录';
+      /* 审批/删除等写操作打个标记：下次进本页（可能命中浏览器缓存）立刻拉最新 */
+      if (r.ok && method && method !== 'GET') {
+        try { sessionStorage.setItem('inv_admin_dirty', '1'); } catch (e) {}
+      }
+      return { ok: r.ok, status: r.status, j };
+    } catch (e) {
+      return { ok: false, status: 0, j: { error: '网络超时或连接中断，请点「返回」后重新进入' } };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function toast(msg) {
+    const t = document.createElement('div');
+    t.className = 'toast'; t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 1400);
+  }
+
+  /* ---- 页面内弹层：Promise 式，异步非阻塞，不会冻结主线程 ---- */
+  let modalCtx = null;
+  function openModal(o) {
+    return new Promise(resolve => {
+      if (modalCtx) closeModal(null);           // 防止重复打开导致上一个 Promise 悬挂
+      modalCtx = { resolve: resolve, input: !!o.input };
+      $('mTitle').textContent = o.title || '';
+      $('mDesc').textContent = o.desc || '';
+      const inp = $('mInput');
+      inp.style.display = o.input ? 'block' : 'none';
+      inp.type = o.password ? 'password' : 'text';
+      inp.placeholder = o.placeholder || '';
+      inp.value = o.value || '';
+      $('mOk').textContent = o.okText || '确定';
+      $('mOk').className = o.danger ? 'dgr' : 'pri';
+      $('modal').classList.add('on');
+      if (o.input) setTimeout(() => { try { inp.focus(); } catch (e) {} }, 60);
+    });
+  }
+  function closeModal(v) {
+    $('modal').classList.remove('on');
+    if (!modalCtx) return;
+    const m = modalCtx; modalCtx = null;
+    m.resolve(v);
+  }
+  function submitModal() {
+    if (!modalCtx) return;
+    closeModal(modalCtx.input ? $('mInput').value : true);
+  }
+  document.addEventListener('keydown', e => {
+    if (!$('modal').classList.contains('on')) return;
+    if (e.key === 'Escape') closeModal(null);
+    else if (e.key === 'Enter') { e.preventDefault(); submitModal(); }
+  });
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function fmt(ms) {
+    if (!ms) return '—';
+    const d = new Date(ms), p = x => String(x).padStart(2, '0');
+    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function fmtDay(ms) {
+    if (!ms) return '—';
+    const d = new Date(ms);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  // 只看「谁在用」：近 7 天有活跃记录 = 在用，否则久未使用 / 暂无记录
+  function activeInfo(ms) {
+    if (!ms) return '<span style="color:#94a3b8">○ 暂无使用记录</span>';
+    const days = Math.floor((Date.now() - ms) / 86400000);
+    const on = days < 7;
+    const ago = days === 0 ? '今天' : days === 1 ? '昨天' : days + ' 天前';
+    const col = on ? '#059669' : '#94a3b8';
+    return `<span style="color:${col};font-weight:700">${on ? '● 在用' : '○ 久未使用'}</span> · 最近 <b>${fmt(ms)}</b>（${ago}）`;
+  }
+
+  async function login() {
+    const email = $('em').value.trim(), pw = $('pw').value;
+    if (!email || !pw) { $('err').textContent = '请输入账号和密码'; return; }
+    const { ok, j } = await api('/api/auth/login', 'POST', { email, password: pw });
+    if (!ok || !j.ok) { $('err').textContent = j.error || '登录失败'; return; }
+    if (!j.admin) { $('err').textContent = '该账号不是管理员'; return; }
+    boot();
+  }
+
+  function boot() {
+    /* 能拿到这个页面说明服务端已校验过管理员身份，直接用直出数据铺首屏 */
+    $('loginCard').style.display = 'none';
+    $('panel').style.display = 'block';
+    $('who').textContent = window.__WHO__ || '';
+    if (window.__INIT_USERS__) {
+      applyUsers(window.__INIT_USERS__);
+      /* 页面可能来自浏览器 30s 内的缓存副本：刚审批过就立刻校对，否则空转时静默校对一次 */
+      let dirty = false;
+      try {
+        dirty = sessionStorage.getItem('inv_admin_dirty') === '1';
+        sessionStorage.removeItem('inv_admin_dirty');
+      } catch (e) {}
+      if (dirty) load();
+      else setTimeout(load, 900);
+    } else load();
+  }
+
+  function applyUsers(list) {
+    ALL = list || [];
+    SIG = sigOf(list);
+    const pend = ALL.filter(u => !u.admin && u.status !== 'approved');
+    $('sOk').textContent = ALL.filter(u => u.admin || u.status === 'approved').length;
+    $('sPend').textContent = pend.length;
+    const week = Date.now() - 7 * 24 * 3600 * 1000;
+    $('sUse').textContent = ALL.filter(u => (u.lastUse || 0) >= week).length;
+    $('pendN').textContent = pend.length || '';
+    renderList();
+  }
+  function load() {
+    api('/api/admin/users').then(({ ok, j }) => {
+      if (!ok || !j.ok) return;
+      if (sigOf(j.list) === SIG) return;   // 数据没变就不重绘
+      applyUsers(j.list);
+    });
+  }
+
+  function setTab(t) {
+    TAB = t;
+    ['pend', 'ok', 'all'].forEach(k => $('tab-' + k).classList.toggle('on', k === t));
+    renderList();
+  }
+
+  function renderList() {
+    const kw = ($('search').value || '').trim().toLowerCase();
+    let list = ALL.filter(u => {
+      if (kw && !((u.email || '') + ' ' + (u.note || '')).toLowerCase().includes(kw)) return false;
+      if (TAB === 'ok') return u.admin || u.status === 'approved';
+      if (TAB === 'pend') return !u.admin && u.status !== 'approved';
+      return true;
+    });
+    // 新注册的显示到最上面：管理员仍置顶，其余按注册时间倒序
+    list.sort((a, b) => (b.admin ? 1 : 0) - (a.admin ? 1 : 0) || (b.created || 0) - (a.created || 0));
+
+    const el = $('list');
+    if (!list.length) {
+      el.innerHTML = '<div class="empty">' + (TAB === 'pend' ? '没有待审核的账号 🎉' : '这个分类下没有账号') + '</div>';
+      return;
+    }
+    el.innerHTML = list.map(u => {
+      const pend = u.status !== 'approved';
+      const badge = u.admin ? '<span class="badge adm">管理员</span>'
+        : pend ? '<span class="badge wait">待审核</span>'
+        : '<span class="badge ok">已授权</span>';
+      const btnApprove = u.admin ? ''
+        : pend ? `<button class="ok-b" onclick="approve('${esc(u.email)}','approved')">✓ 授权使用</button>`
+        : `<button class="warn-b" onclick="approve('${esc(u.email)}','pending')">暂停使用</button>`;
+      return `<div class="u">
+        <div class="u-hd"><span class="em">${esc(u.email)}</span>${badge}</div>
+        ${u.note ? `<div class="note">✎ ${esc(u.note)}</div>` : ''}
+        <div class="meta">
+          ${activeInfo(u.lastUse)}<br>
+          注册于 ${fmtDay(u.created)}
+        </div>
+        <div class="u-btns">
+          ${btnApprove}
+          <button onclick="setNote('${esc(u.email)}')">✎ 备注</button>
+          <button onclick="resetPw('${esc(u.email)}')">重置密码</button>
+          ${u.admin ? '' : `<button class="del" onclick="delUser('${esc(u.email)}')">删除</button>`}
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  async function approve(email, status) {
+    const { ok, j } = await api('/api/admin/approve', 'POST', { email, status });
+    if (!ok || !j.ok) return toast(j.error || '操作失败');
+    toast(status === 'approved' ? '已授权 ✓' : '已暂停');
+    load();
+  }
+
+  async function setNote(email) {
+    const cur = (ALL.find(x => x.email === email) || {}).note || '';
+    const p = await openModal({ title: '添加备注', desc: email, input: true, value: cur,
+      placeholder: '如：张三·加油站，留空清除', okText: '保存' });
+    if (p === null) return;
+    const { ok, j } = await api('/api/admin/note', 'POST', { email, note: p.trim() });
+    if (!ok || !j.ok) return toast(j.error || '操作失败');
+    toast('备注已保存 ✓');
+    const u = ALL.find(x => x.email === email);
+    if (u) u.note = j.note;
+    renderList();
+  }
+
+  async function resetPw(email) {
+    const p = await openModal({ title: '重置密码', desc: '为 ' + email + ' 设置新密码（至少 6 位）',
+      input: true, password: true, placeholder: '输入新密码', okText: '确定' });
+    if (p === null) return;
+    if (!p || p.length < 6) return toast('密码至少 6 位');
+    const { ok, j } = await api('/api/admin/reset', 'POST', { email, password: p });
+    if (!ok || !j.ok) return toast(j.error || '操作失败');
+    toast('密码已重置 ✓');
+  }
+
+  async function delUser(email) {
+    const yes = await openModal({ title: '删除账号', danger: true, okText: '删除',
+      desc: '确定删除账号 ' + email + ' ？删除后该账号无法登录，需重新注册并由你授权。' });
+    if (!yes) return;
+    const { ok, j } = await api('/api/admin/delete', 'POST', { email });
+    if (!ok || !j.ok) return toast(j.error || '操作失败');
+    toast('已删除');
+    load();
+  }
+
+  async function logout() {
+    await api('/api/auth/logout', 'POST', {});
+    location.reload();
+  }
+
+  function refresh() { load(); toast('已刷新'); }
+
+  /* 长时间挂在后台再切回来：自动重新拉数据，避免界面停在一个卡住的旧状态 */
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    if (away > 10 * 60 * 1000 && $('panel').style.display !== 'none') { load(); toast('已自动刷新'); }
+  });
+  window.addEventListener('pageshow', e => {
+    if (e.persisted && $('panel').style.display !== 'none') load();
+  });
+
+  ['em', 'pw'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') login(); }));
+  boot();
+</script>
+</body>
+</html>
