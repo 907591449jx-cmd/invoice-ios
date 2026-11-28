@@ -270,6 +270,7 @@ class InvoiceFetcher {
             "invoice_no": NSNull(), "amount": NSNull(), "date": "",
             "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
         ]
+        let source = classify(url)
         let base = url.replacingOccurrences(of: ".pdf", with: "", options: .backwards)
             .replacingOccurrences(of: ".ofd", with: "", options: .backwards)
             .replacingOccurrences(of: ".xml", with: "", options: .backwards)
@@ -277,16 +278,82 @@ class InvoiceFetcher {
         if let m = regexFirst(seg, pattern: "[0-9]{15,}") { meta["invoice_no"] = m }
 
         var files: [InvoiceFile] = []
+        var xmlOK = false
         if let xmlData = downloadBytes(base + ".xml"), let text = String(data: xmlData, encoding: .utf8) {
             let info = parseXML(text)
             for (k, v) in info { meta[k] = v }
+            if !(meta["amount"] is Double) { meta["amount"] = NSNull() }
+            xmlOK = meta["amount"] is Double
             if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml", data: xmlData)) }
         }
-        if !metaOnly {
-            if let d = downloadBytes(base + ".pdf") { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf", data: d)) }
-            if let d = downloadBytes(base + ".ofd") { files.append(InvoiceFile(fmt: "ofd", url: base + ".ofd", data: d)) }
+        // XML 拿不到或没解析出金额时，从 PDF 文本层兜底
+        var pdfData: Data?
+        if !metaOnly || !xmlOK {
+            pdfData = downloadBytes(base + ".pdf")
         }
-        return InvoiceRecord(meta: meta, files: files, source: "sinopec")
+        if !xmlOK, let pd = pdfData {
+            let info = parseInvoicePDF(pd)
+            for (k, v) in info {
+                if let n = v as? NSNull { _ = n; continue }
+                if let s = v as? String, s.isEmpty { continue }
+                meta[k] = v
+            }
+        }
+        if !metaOnly {
+            if let d = pdfData { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf", data: d)) }
+        }
+        return InvoiceRecord(meta: meta, files: files, source: source == "jss_file" ? "jss" : "sinopec")
+    }
+
+    /// 从发票 PDF 文本层兜底取字段（对应 Python 的 parse_invoice_pdf）
+    func parseInvoicePDF(_ data: Data) -> [String: Any] {
+        var out: [String: Any] = [
+            "invoice_no": NSNull(), "date": "", "amount": NSNull(),
+            "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
+        ]
+        guard let doc = PDFDocument(data: data) else { return out }
+        var text = ""
+        for i in 0..<doc.pageCount {
+            if let s = doc.page(at: i)?.string { text += s + "\n" }
+        }
+        guard !text.isEmpty else { return out }
+        if let v = regexFirst(text, pattern: "发票号码\\s*[:：]?\\s*([0-9]{8,})", group: 1) {
+            out["invoice_no"] = v
+        }
+        if let y = regexFirst(text, pattern: "开票日期\\s*[:：]?\\s*([0-9]{4})\\s*[年\\-/.]\\s*([0-9]{1,2})\\s*[月\\-/.]\\s*([0-9]{1,2})", group: 1),
+           let m = regexFirst(text, pattern: "开票日期\\s*[:：]?\\s*([0-9]{4})\\s*[年\\-/.]\\s*([0-9]{1,2})\\s*[月\\-/.]\\s*([0-9]{1,2})", group: 2),
+           let d = regexFirst(text, pattern: "开票日期\\s*[:：]?\\s*([0-9]{4})\\s*[年\\-/.]\\s*([0-9]{1,2})\\s*[月\\-/.]\\s*([0-9]{1,2})", group: 3) {
+            let mm = Int(m) ?? 0, dd = Int(d) ?? 0
+            out["date"] = String(format: "%@-%02d-%02d", y, mm, dd)
+        }
+        var amtStr = regexFirst(text, pattern: "[（(]\\s*小\\s*写\\s*[)）]\\s*[¥￥]?\\s*([0-9,]+\\.\\d{1,2})", group: 1)
+        if amtStr == nil {
+            amtStr = regexFirst(text, pattern: "价税合计[\\s\\S]{0,40}?[¥￥]\\s*([0-9,]+\\.\\d{1,2})", group: 1)
+        }
+        if let a = amtStr, let v = Double(a.replacingOccurrences(of: ",", with: "")) {
+            out["amount"] = v
+        }
+        if let names = regexAll(text, pattern: "名\\s*称\\s*[:：]\\s*([^\\n]+)") {
+            if names.count > 0 { out["buyer"] = names[0].trimmingCharacters(in: .whitespaces) }
+            if names.count > 1 { out["seller"] = names[1].trimmingCharacters(in: .whitespaces) }
+        }
+        if let tids = regexAll(text, pattern: "(?:统一社会信用代码|纳税人识别号)\\s*(?:/\\s*纳税人识别号)?\\s*[:：]\\s*([0-9A-Z]{15,20})") {
+            if tids.count > 0 { out["tax_id"] = tids[0] }
+            if tids.count > 1 { out["seller_tax_id"] = tids[1] }
+        }
+        return out
+    }
+
+    /// 正则取所有捕获组 1
+    private func regexAll(_ text: String, pattern: String) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let ns = text as NSString
+        let ms = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !ms.isEmpty else { return nil }
+        return ms.compactMap { m in
+            guard m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound else { return nil }
+            return ns.substring(with: m.range(at: 1))
+        }
     }
 
     private func resolveDirect(url: String, metaOnly: Bool) -> InvoiceRecord? {
@@ -384,29 +451,67 @@ class InvoiceFetcher {
 
     // MARK: - 落盘 + 打包
 
-    func saveAndPack(token: String, manifest: [[String: Any]], out: URL) -> Data? {
-        var index = 0
-        for rec in manifest {
-            guard let meta = rec["meta"] as? [String: Any] else { continue }
-            let files = rec["files"] as? [[String: Any]] ?? []
+    func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL) -> Data? {
+        for i in 0..<manifest.count {
+            let rec = manifest[i]
+            let hasErr = !(rec["error"] as? String ?? "").isEmpty
+            guard !hasErr else { continue }
+            let files = rec["_files"] as? [[String: Any]] ?? []
+            let seq = rec["seq"] as? Int ?? (i + 1)
+            let buyer = (rec["buyer"] as? String ?? "").isEmpty
+                ? "未识别购买方"
+                : (rec["buyer"] as! String)
+            let buyerSafe = safeFileName(buyer)
+            let amount = rec["amount"] as? Double ?? 0
+            let invoiceNo = rec["invoice_no"] as? String ?? ""
+            var saved: [String] = []
             for f in files {
                 guard let fmt = f["fmt"] as? String else { continue }
                 var bytes: Data?
-                if let b64 = f["data"] as? String { bytes = Data(base64Encoded: b64) }
-                if bytes == nil, let url = f["url"] as? String { bytes = downloadBytes(url) }
-                guard let d = bytes else { continue }
-                index += 1
-                let buyer = (meta["buyer"] as? String ?? "未分类")
-                    .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
-                let dir = out.appendingPathComponent(buyer).appendingPathComponent(fmt.uppercased(), isDirectory: true)
+                if let b64 = f["data"] as? String, !b64.isEmpty { bytes = Data(base64Encoded: b64) }
+                if bytes == nil, let url = f["url"] as? String, !url.isEmpty { bytes = downloadBytes(url) }
+                guard let d = bytes, !d.isEmpty else { continue }
+                let dir = out.appendingPathComponent(buyerSafe).appendingPathComponent(fmt.uppercased(), isDirectory: true)
                 try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                let amount = meta["amount"] as? Double ?? 0
-                let no = meta["invoice_no"] as? String ?? "\(index)"
-                let name = String(format: "%03d_%.2f_%@_%@.%@", index, amount, no, buyer, fmt)
-                try? d.write(to: dir.appendingPathComponent(safeFileName(name)))
+                let name = String(format: "%02d_%.2f_%@_%@.%@", seq, amount, invoiceNo, buyerSafe, fmt)
+                let fileName = safeFileName(name)
+                if (try? d.write(to: dir.appendingPathComponent(fileName))) != nil {
+                    saved.append(fileName)
+                }
             }
+            manifest[i]["files"] = saved
         }
+        // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
+        writeDetailCSV(manifest: manifest, out: out)
         return zipDirectory(out)
+    }
+
+    /// 生成明细表 CSV（对应原项目的 xlsx，字段一致）
+    private func writeDetailCSV(manifest: [[String: Any]], out: URL) {
+        var lines = ["序号,金额,日期,发票号码,购买方,购买方税号,销售方,销售方税号"]
+        for m in manifest {
+            let hasErr = !(m["error"] as? String ?? "").isEmpty
+            guard !hasErr else { continue }
+            let seq = m["seq"] as? Int ?? 0
+            let amount = m["amount"] as? Double ?? 0
+            let date = m["date"] as? String ?? ""
+            let no = m["invoice_no"] as? String ?? ""
+            let buyer = m["buyer"] as? String ?? ""
+            let tax = m["tax_id"] as? String ?? ""
+            let seller = m["seller"] as? String ?? ""
+            let stax = m["seller_tax_id"] as? String ?? ""
+            func esc(_ s: String) -> String {
+                if s.contains(",") || s.contains("\"") || s.contains("\n") {
+                    return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                }
+                return s
+            }
+            lines.append("\(seq),\(String(format: "%.2f", amount)),\(esc(date)),\(esc(no)),\(esc(buyer)),\(esc(tax)),\(esc(seller)),\(esc(stax))")
+        }
+        let total = manifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
+        lines.append(",\(String(format: "%.2f", total)),合计,,,,,")
+        let csv = "\u{FEFF}" + lines.joined(separator: "\r\n")
+        try? csv.data(using: .utf8)?.write(to: out.appendingPathComponent("发票明细表.csv"))
     }
 
     private func safeFileName(_ s: String) -> String {
