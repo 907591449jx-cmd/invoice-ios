@@ -25,6 +25,7 @@ class InvoiceRouter {
         var result: [String: Any] = [:]
         var error: String = ""
         var cancel = false
+        var created: Int = 0
     }
 
     init() {
@@ -364,6 +365,24 @@ class InvoiceRouter {
             items.removeAll { ($0["id"] as? String) == id }
             t["items"] = items; saveTitles(t); return .json(["ok": true])
         }
+        if p == "/api/titles/sort" && req.method == "POST" {
+            let field = j["field"] as? String ?? ""
+            var items = t["items"] as? [[String: Any]] ?? []
+            switch field {
+            case "name":
+                items.sort { TitlesIO.normName($0["name"] as? String ?? "") < TitlesIO.normName($1["name"] as? String ?? "") }
+            case "tax_id":
+                items.sort { TitlesIO.normTax($0["tax_id"] as? String ?? "") < TitlesIO.normTax($1["tax_id"] as? String ?? "") }
+            case "added":
+                items.sort { (($0["added"] as? Int) ?? 0) > (($1["added"] as? Int) ?? 0) }
+            default:
+                return .json(["ok": false, "error": "不支持的排序方式"])
+            }
+            for i in 0..<items.count { items[i]["order"] = i }
+            t["items"] = items
+            saveTitles(t)
+            return .json(["ok": true])
+        }
         if p == "/api/titles/move" && req.method == "POST", let id = j["id"] as? String, let dir = j["dir"] as? Int {
             var items = t["items"] as? [[String: Any]] ?? []
             if let idx = items.firstIndex(where: { ($0["id"] as? String) == id }) {
@@ -633,17 +652,32 @@ class InvoiceRouter {
         // 前端勾选的格式：pdf / xml / ofd / jpg，多值提交；没传就默认前三种
         let picked = Set(formValues(req, "formats").map { $0.lowercased() })
         let wanted = picked.isEmpty ? Set(["pdf", "xml", "ofd"]) : picked
+        // 「按购买方分文件夹」：前端传 1/0，之前完全没接，导致无条件分层
+        let byBuyerRaw = req.headers["content-type"]?.contains("json") == true
+            ? String(describing: jsonBody(req)["by_buyer"] ?? "")
+            : formValue(req, "by_buyer")
+        let byBuyer = byBuyerRaw == "1" || byBuyerRaw == "true"
         let jid = randomHex(12)
         jobLock.lock()
-        jobs[jid] = Job(kind: "process", owner: email, state: "queued")
+        let cutoff = nowMS() - 24 * 3600 * 1000
+        jobs = jobs.filter { (_, j) in
+            let finished = j.state == "done" || j.state == "error"
+            return !(finished && j.created > 0 && j.created < cutoff)
+        }
+        if jobs.count > 60 {
+            let done = jobs.filter { $0.value.state == "done" || $0.value.state == "error" }
+                .sorted { $0.value.created < $1.value.created }
+            for (k, _) in done.prefix(jobs.count - 60) { jobs.removeValue(forKey: k) }
+        }
+        jobs[jid] = Job(kind: "process", owner: email, state: "queued", created: nowMS())
         jobLock.unlock()
         DispatchQueue.global(qos: .userInitiated).async {
-            self.runProcess(jid: jid, urls: urls, wanted: wanted, email: email)
+            self.runProcess(jid: jid, urls: urls, wanted: wanted, byBuyer: byBuyer, email: email)
         }
         return .json(["job": jid])
     }
 
-    private func runProcess(jid: String, urls: [String], wanted: Set<String>, email: String) {
+    private func runProcess(jid: String, urls: [String], wanted: Set<String>, byBuyer: Bool, email: String) {
         updateJob(jid) { $0.state = "running" }
         let token = randomHex(10)
         let out = work.appendingPathComponent(token, isDirectory: true)
@@ -666,7 +700,7 @@ class InvoiceRouter {
                     if let real = self.fetcher.probeRedirect(urls[i]) { urlBox.set(i, real) }
                 }
             }
-            _ = grp.wait(timeout: .now() + 8)
+            _ = grp.wait(timeout: .now() + .seconds(min(30, stageTimeout)))
         }
 
         // 2) 分组：诺诺单独限速，其他来源并发
@@ -693,7 +727,7 @@ class InvoiceRouter {
                     self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
                 }
             }
-            _ = grp.wait(timeout: .now() + 30)
+            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
         }
 
         // 4) 诺诺：2 路并发 + 全局限速（限速器内部会 sleep，天然控速）
@@ -710,7 +744,7 @@ class InvoiceRouter {
                     self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
                 }
             }
-            _ = grp.wait(timeout: .now() + 30)
+            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
         }
 
         // 5) 首轮失败的重试一次（网络抖动/瞬时限流多数能救回）
@@ -738,7 +772,8 @@ class InvoiceRouter {
             if let r = records[i] {
                 manifest.append(r)
             } else {
-                manifest.append(["url": urls[i], "idx": i + 1, "error": "已取消", "files": []])
+                let why = jobCancelled(jid) ? "已取消" : "处理超时未完成"
+                manifest.append(["url": urls[i], "idx": i + 1, "error": why, "files": []])
             }
         }
         // 落盘 + 打包：序号必须在下盘前算好，否则文件名用的是数组下标（含失败项）会和列表错位
@@ -752,7 +787,7 @@ class InvoiceRouter {
                 saved[i].removeValue(forKey: "seq")
             }
         }
-        let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted)
+        let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
         // 前端要的 manifest：去掉内部 _files
         var publicManifest: [[String: Any]] = []
         for var m in saved {
@@ -793,6 +828,8 @@ class InvoiceRouter {
         updateJob(jid) { $0.state = "running" }
         let total = urls.count
         let urlBox = URLBox(urls)
+        // 阶段等待上限按条数估算，避免固定 30s 把正常批次截断成「已取消」
+        let stageTimeout = max(30, total * 3) + 60
 
         // 1) 跳板预探测（10 路并发）：把 cha.php 这类链接先解成真实地址
         let probeIdx = urls.indices.filter { fetcher.needsProbe(urls[$0]) }
@@ -806,7 +843,7 @@ class InvoiceRouter {
                     if let real = self.fetcher.probeRedirect(urls[i]) { urlBox.set(i, real) }
                 }
             }
-            _ = grp.wait(timeout: .now() + 20)
+            _ = grp.wait(timeout: .now() + .seconds(min(60, stageTimeout)))
         }
 
         // 2) 分组：诺诺单独限速，其余并发；并发度比下载流程更保守（合计只取元数据）
@@ -833,7 +870,7 @@ class InvoiceRouter {
                     self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
                 }
             }
-            _ = grp.wait(timeout: .now() + 60)
+            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
         }
 
         // 4) 诺诺：2 路并发 + 全局限速（这是之前合计失败的根因：没限速被源站拦）
@@ -850,7 +887,7 @@ class InvoiceRouter {
                     self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
                 }
             }
-            _ = grp.wait(timeout: .now() + 60)
+            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
         }
 
         // 5) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
@@ -1094,7 +1131,13 @@ class InvoiceRouter {
     }
 
     private func pdf2jpgAPI(_ req: HTTPReq) -> HTTPResp {
-        guard let data = bodyData(req), let jpg = fetcher.pdfToJpg(data) else {
+        guard req.body.count <= 20 * 1024 * 1024 else {
+            return .json(["ok": false, "error": "文件超过 20MB"], status: 400)
+        }
+        guard let data = bodyData(req), data.count > 5, data.prefix(5) == Data("%PDF-".utf8) else {
+            return .json(["ok": false, "error": "不是有效的 PDF 文件"], status: 400)
+        }
+        guard let jpg = fetcher.pdfToJpg(data) else {
             return .json(["ok": false, "error": "转换失败"], status: 400)
         }
         return .data(jpg, type: "image/jpeg")
