@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="抬头管理">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="{{ base }}/manifest.webmanifest{{ qs }}">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ base }}/icon-180.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<link rel="stylesheet" href="{{ base }}/static/glass.css{{ qs }}{{ '&' if qs else '?' }}v={{ build }}">
+<script src="{{ base }}/static/nav.js{{ qs }}{{ '&' if qs else '?' }}v={{ build }}" defer></script>
+<link rel="icon" href="{{ base }}/icon-192.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<title>抬头管理 · 电票通</title>
+<style>
+/* —— 抬头管理页专属样式（公共顶栏 / 卡片 / 输入 / 主按钮见 glass.css） —— */
+.wrap{max-width:640px;margin:0 auto;padding:15px 14px 40px}
+.card{padding:17px 16px;margin-bottom:13px}
+.ct{font-size:17px;font-weight:650;color:var(--ink);letter-spacing:-.2px;margin-bottom:12px}
+.ct-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+input{margin-bottom:12px}
+
+/* 统计三宫格：数字在上、标签在下，两行都垂直居中；三格等宽等高 */
+.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:12px}
+.sum-i{
+  min-width:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  height:58px;padding:0 4px;border-radius:18px;
+  background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(238,247,255,.78) 100%);
+  -webkit-backdrop-filter:blur(20px) saturate(175%);backdrop-filter:blur(20px) saturate(175%);
+  border:1px solid rgba(255,255,255,.92);
+  box-shadow:inset 0 1px 0 #fff, 0 10px 22px -14px rgba(16,42,74,.38);
+}
+.sum-i b{font-size:20px;font-weight:650;line-height:1.06;letter-spacing:-.6px;
+  color:var(--accent-ink);font-variant-numeric:tabular-nums}
+.sum-i span{font-size:11px;line-height:1.15;letter-spacing:.2px;color:var(--ink-3);white-space:nowrap}
+.sum-i.w{background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(255,247,235,.82) 100%)}
+.sum-i.w b{color:var(--orange)}
+.sum-i.g{background:linear-gradient(180deg,rgba(255,255,255,.96) 0%,rgba(239,251,245,.82) 100%)}
+.sum-i.g b{color:var(--green)}
+@media (prefers-color-scheme: dark){
+  .sum-i{background:linear-gradient(180deg,rgba(46,52,62,.80) 0%,rgba(26,30,37,.68) 100%);
+    border-color:rgba(255,255,255,.10);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.10), 0 10px 22px -14px rgba(0,0,0,.9)}
+  .sum-i.w{background:linear-gradient(180deg,rgba(56,46,34,.80) 0%,rgba(32,27,20,.68) 100%)}
+  .sum-i.g{background:linear-gradient(180deg,rgba(34,56,46,.80) 0%,rgba(20,32,26,.68) 100%)}
+  /* 冰蓝渐变控件在深色下不要再压白边，否则像贴纸 */
+  .sorts button.on,.mini.ok,.pick{border-color:rgba(255,255,255,.14);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+}
+@media (max-width:340px){
+  .sum{gap:7px}
+  .sum-i{height:54px;border-radius:16px}
+  .sum-i b{font-size:18px}
+  .sum-i span{font-size:10.5px;letter-spacing:0}
+}
+/* 添加面板（默认收起） */
+.add-tog{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  cursor:pointer;user-select:none;-webkit-user-select:none;margin-bottom:0}
+.add-tog:active{opacity:.7}
+.add-tog.open{margin-bottom:11px}
+.add-arrow{flex:none;font-size:13px;color:var(--ink-3);line-height:1;transition:transform .2s}
+.add-tog.open .add-arrow{transform:rotate(180deg)}
+.add-body{display:none}
+.add-body.on{display:block}
+.add-hint{font-size:13px;color:var(--ink-3);line-height:1.7;margin:-2px 0 10px}
+
+/* 标题前的线性图标：替代 emoji，避免彩色字形破坏整体克制感 */
+.ct-ic{display:inline-flex;align-items:center;gap:8px}
+.ct-ic svg{width:17px;height:17px;flex:none;fill:none;stroke:var(--accent-ink);
+  stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+
+/* 排序切换 / 小按钮 */
+.sorts{display:flex;gap:4px;margin-bottom:11px;padding:4px;border-radius:var(--r-pill);
+  background:var(--track);border:1px solid var(--track-line);
+  box-shadow:var(--field-inset)}
+.sorts button{flex:1;height:34px;border-radius:var(--r-pill);background:transparent;
+  color:var(--ink-3);font-size:13px;font-weight:600;border:1px solid transparent;
+  transition:background .2s ease,color .2s ease,box-shadow .2s ease}
+.sorts button.on{background:var(--accent-fill);color:var(--accent-ink);
+  border-color:rgba(255,255,255,.9);
+  box-shadow:inset 0 1px 0 #fff, 0 6px 14px -6px rgba(60,140,205,.5)}
+.hint{font-size:12.5px;color:var(--ink-3);line-height:1.75;margin:-4px 0 10px;letter-spacing:.1px}
+.row{display:flex;gap:8px;margin-top:10px}
+.mini{flex:1;height:44px;border-radius:var(--r-pill);
+  background:var(--soft-bg);color:var(--ink-2);font-size:14px;font-weight:600;
+  border:1px solid var(--track-line);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6)}
+.mini.ok{background:var(--accent-fill);color:var(--accent-ink);
+  border-color:rgba(255,255,255,.9);
+  box-shadow:inset 0 1px 0 #fff, 0 8px 18px -8px rgba(60,140,205,.5)}
+.mini.dgr{background:var(--red-soft);color:var(--red);border-color:rgba(255,59,48,.24)}
+.mini.ok{color:var(--accent-ink)}
+/* 「全选」「隐藏 / 显示」这类标题行小按钮：
+   高度固定 33px 保持标题行高度不变；用 inline-flex 居中，并给顶上补 2px ——
+   中文字形在 em box 里并不居中（下沿比上沿贴近基线），纯几何居中看着会偏上，
+   补 2px 后字面中心正好落在按钮中线（与顶部提示条的处理方式一致） */
+.pick{flex:none;display:inline-flex;align-items:center;justify-content:center;height:33px;
+  font-size:12.5px;font-weight:600;color:var(--accent-ink);line-height:1;
+  background:var(--accent-fill);padding:2px 13px 0;border-radius:var(--r-pill);
+  border:1px solid rgba(255,255,255,.9);white-space:nowrap;
+  box-shadow:inset 0 1px 0 #fff, 0 4px 12px -6px rgba(60,140,205,.5)}
+/* 抬头库标题右侧的「隐藏 / 显示」小按钮 */
+.eye{flex:none;display:inline-flex;align-items:center;justify-content:center;height:33px;
+  font-size:12.5px;font-weight:600;color:var(--accent-ink);line-height:1;
+  background:rgba(176,226,255,.30);padding:2px 13px 0;border-radius:var(--r-pill);
+  border:1px solid rgba(120,190,240,.42);white-space:nowrap;letter-spacing:.2px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7)}
+.eye.on{color:var(--accent-ink);background:var(--accent-fill);
+  border-color:rgba(255,255,255,.9);
+  box-shadow:inset 0 1px 0 #fff, 0 4px 12px -6px rgba(60,140,205,.5)}
+@media (prefers-color-scheme: dark){
+  .eye{color:var(--ink-2);background:rgba(255,255,255,.08);
+    border-color:rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
+  .eye.on{color:var(--accent-ink);background:var(--accent-fill);
+    border-color:rgba(255,255,255,.14)}
+}
+
+/* 抬头行 */
+.u{padding:13px 2px;border-bottom:1px solid var(--hair)}
+.u:last-child{border-bottom:none}
+.u-hd{display:flex;align-items:flex-start;gap:8px;margin-bottom:4px}
+.u-hd .em{flex:1;min-width:0;font-weight:600;font-size:15px;overflow-wrap:anywhere;color:var(--ink)}
+.u .meta{font-size:13px;color:var(--ink-3);font-variant-numeric:tabular-nums;margin-bottom:8px;overflow-wrap:anywhere}
+.u-line{display:flex;align-items:center;gap:9px;padding:2px 0}
+.drag{flex:none;width:22px;height:36px;display:flex;align-items:center;justify-content:center;
+  font-size:18px;line-height:1;color:var(--ink-3);cursor:grab;touch-action:none;
+  user-select:none;-webkit-user-select:none}
+.drag:active{cursor:grabbing}
+.drag.off{opacity:.32;cursor:not-allowed}
+.u-main{flex:1;min-width:0}
+.u-main .em{font-size:15px;font-weight:600;overflow-wrap:anywhere;line-height:1.4;color:var(--ink)}
+.u-main .tax{font-size:13px;color:var(--ink-3);font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;margin-top:2px}
+.del-x{flex:none;font-size:12.5px;font-weight:600;color:var(--red);
+  background:var(--soft-bg);padding:7px 12px;border-radius:var(--r-pill);
+  white-space:nowrap;border:1px solid rgba(215,0,21,.18);letter-spacing:.2px}
+.u.dragging{opacity:.45;pointer-events:none}
+.chk{width:18px;height:18px;accent-color:#0062E0;margin-top:2px;flex:none}
+#candList .u{padding:7px 2px}
+#candList .u-line{gap:9px}
+#candList input[type=checkbox]{width:20px;height:20px;min-height:0;padding:0;margin:0 1px;
+  flex:none;border:0;background:none;accent-color:#0062E0;cursor:pointer}
+
+.empty{text-align:center;color:var(--ink-3);font-size:13px;padding:20px 0;line-height:1.8}
+.empty svg{width:34px;height:34px;display:block;margin:0 auto 8px;opacity:.5;
+  fill:none;stroke:var(--ink-3);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+
+/* 顶部信息条（普通用户） */
+#candN{color:var(--orange)}
+
+</style>
+</head>
+<body>
+<header class="header">
+  <div class="header-inner">
+    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 8H13V3.5zM7 12h10v1.5H7V12zm0 3h10v1.5H7V15zm0-6h4v1.5H7V9z"/></svg>
+    <h1>抬头管理</h1>
+  </div>
+  <div class="hacts">
+    <a class="hbtn" href="{{ base }}/{{ qs }}">返回</a>
+  </div>
+</header>
+
+<div class="wrap">
+{% if is_admin %}
+  <div class="sum">
+    <div class="sum-i"><b id="sAll">0</b><span>库内抬头</span></div>
+    <div class="sum-i w"><b id="sCand">0</b><span>待加入候选</span></div>
+    <div class="sum-i g"><b id="sNew">0</b><span>近 7 天新增</span></div>
+  </div>
+
+  <div class="card">
+    <div class="ct add-tog" id="addTog" role="button" aria-expanded="false"
+         onclick="togglePanel('addTog','addBody','tName')">
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><path d="M12 5.6v12.8M5.6 12h12.8"/></svg>添加抬头</span><span class="add-arrow">⌄</span>
+    </div>
+    <div class="add-body" id="addBody">
+      <label for="tName">抬头名称</label>
+      <input id="tName" type="text" placeholder="请输入公司名称" autocomplete="off">
+      <label for="tTax">税号</label>
+      <input id="tTax" type="text" placeholder="请输入纳税人识别号" autocomplete="off">
+      <button class="btn" onclick="addTitle()">添加到抬头库</button>
+      <div class="err" id="addErr"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="ct ct-row">
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><path d="M4.6 13.4h3.2l1.2 2.1h6l1.2-2.1h3.2"/><path d="M5.7 6.3 4.6 13.4v3.2a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2v-3.2L18.3 6.3a1.6 1.6 0 0 0-1.5-1.1H7.2a1.6 1.6 0 0 0-1.5 1.1z"/></svg>待加入候选 <span id="candN" style="color:var(--orange)"></span></span>
+      <button class="pick" id="candAll" onclick="toggleCandAll()">全选</button>
+    </div>
+    <div class="hint">发票里出现过、库里没有的抬头记在这里，勾选后可一键加入或忽略。</div>
+    <div id="candList"></div>
+    <div class="row">
+      <button class="mini ok" onclick="promoteCand()">✓ 加入抬头库</button>
+      <button class="mini" onclick="dropCand()">忽略选中</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="ct ct-row">
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><rect x="4" y="4.6" width="16" height="14.8" rx="3.2"/><path d="M8 9.2h8M8 12.6h8M8 16h4.6"/></svg>抬头库</span>
+      <button class="eye" id="hideBtn" type="button" onclick="toggleHide()" aria-pressed="false">隐藏</button>
+    </div>
+    <input id="search" style="margin-bottom:8px" placeholder="搜索抬头或税号" oninput="renderList()" autocomplete="off">
+    <div class="sorts">
+      <button id="so-added" onclick="sortBy('added')">按添加时间</button>
+      <button id="so-name" onclick="sortBy('name')">按名称</button>
+      <button id="so-tax_id" onclick="sortBy('tax_id')">按税号</button>
+    </div>
+    <div class="hint" style="margin-bottom:6px">按住左侧 ⠿ 可拖动调整顺序</div>
+    <div id="list"></div>
+  </div>
+{% else %}
+  <div class="tipbox">
+    <b>临时抬头（一次性对比用）</b><br>
+    这里填的抬头只保存在你自己的手机浏览器里，<b>不会上传、不会存进系统抬头库</b>，用完可以一键清空。<br>
+    一次填一条，可重复添加。处理发票时会拿这些抬头和票面核对，不一致会在运行日志里红色提醒。<br>
+    系统抬头库仅管理员可见，你<b>无法查看或预览</b>。
+  </div>
+
+  <div class="card">
+    <div class="ct add-tog" id="tempTog" role="button" aria-expanded="false"
+         onclick="togglePanel('tempTog','tempBody','tempName')">
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><path d="M15.8 4.9 19.1 8.2"/><path d="m5 19 .9-3.7 9.5-9.5a1.7 1.7 0 0 1 2.4 0l1.4 1.4a1.7 1.7 0 0 1 0 2.4l-9.5 9.5L5 19z"/></svg>添加临时抬头</span><span class="add-arrow">⌄</span>
+    </div>
+    <div class="add-body" id="tempBody">
+      <label for="tempName">抬头名称</label>
+      <input id="tempName" type="text" placeholder="请输入公司名称" autocomplete="off">
+      <label for="tempTax">税号（可不填）</label>
+      <input id="tempTax" type="text" placeholder="请输入纳税人识别号" autocomplete="off">
+      <div class="add-hint">每次添加一条，可重复添加；不填税号时只按抬头名称对比。</div>
+      <button class="btn" onclick="saveTemp()">保存（仅存本机）</button>
+      <div class="row"><button class="mini dgr" onclick="clearTemp()">清空临时抬头</button></div>
+      <div class="err" id="tempErr"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="ct">已保存 <span id="tempCount">0</span> 个临时抬头</div>
+    <div id="tempList"></div>
+  </div>
+{% endif %}
+
+  <div class="foot">
+    {{ email }} · <a href="{{ base }}/{{ qs }}">返回</a><br>
+    批量下载工具 by 江枫 JiangFeng08A
+  </div>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-mask" onclick="closeModal(null)"></div>
+  <div class="modal-box">
+    <div class="modal-t" id="mTitle"></div>
+    <div class="modal-d" id="mDesc"></div>
+    <div class="modal-btns">
+      <button onclick="closeModal(null)">取消</button>
+      <button class="dgr" id="mOk" onclick="submitModal()">确定</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  window.__SCQS__ = "{{ qs }}";
+  /* 首屏数据由服务端直出：进页面即有列表，不再等一次接口往返 */
+  window.__INIT__ = {{ (init|tojson) if init else 'null' }};
+  const BASE = '{{ base }}';
+  const SC = p => BASE + p + (window.__SCQS__ || '');
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  async function api(url, method, body) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const r = await fetch(SC(url), {
+        method: method || 'GET',
+        headers: body ? {'Content-Type':'application/json'} : {},
+        body: body ? JSON.stringify(body) : undefined,
+        signal: ctl.signal
+      });
+      let j = {};
+      try { j = await r.json(); } catch(e) {}
+      if (r.status === 401) j.error = j.error || '登录已失效，请重新登录';
+      /* 改过数据打个标记：下次再进这个页面（可能命中浏览器缓存）时立刻拉最新，不显示旧列表 */
+      if (r.ok && method && method !== 'GET') {
+        try { sessionStorage.setItem('inv_titles_dirty', '1'); } catch (e) {}
+      }
+      return {ok:r.ok, status:r.status, j};
+    } catch(e) {
+      return {ok:false, status:0, j:{error:'网络超时或连接中断，请点「返回」后重新进入'}};
+    } finally { clearTimeout(timer); }
+  }
+  function toast(msg) {
+    const t = document.createElement('div');
+    t.className = 'toast'; t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 1500);
+  }
+  let modalCtx = null;
+  function confirmBox(title, desc) {
+    return new Promise(res => {
+      if (modalCtx) closeModal(null);
+      modalCtx = res;
+      $('mTitle').textContent = title;
+      $('mDesc').textContent = desc;
+      $('modal').classList.add('on');
+    });
+  }
+  function closeModal(v) {
+    $('modal').classList.remove('on');
+    if (!modalCtx) return;
+    const r = modalCtx; modalCtx = null; r(v);
+  }
+  function submitModal() { closeModal(true); }
+  document.addEventListener('keydown', e => {
+    if (!$('modal').classList.contains('on')) return;
+    if (e.key === 'Escape') closeModal(null);
+    else if (e.key === 'Enter') { e.preventDefault(); submitModal(); }
+  });
+
+  // 折叠面板：默认只留一行标题，点击展开后再分别填写抬头与税号
+  function togglePanel(tog, body, input, force) {
+    const t = $(tog), b = $(body), i = $(input);
+    const open = typeof force === 'boolean' ? force : !b.classList.contains('on');
+    b.classList.toggle('on', open);
+    t.classList.toggle('open', open);
+    t.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) { setTimeout(() => i.focus(), 60); }
+    else { i.blur(); }
+  }
+
+{% if is_admin %}
+  let ALL = [], CANDS = [], SORT = '';
+  let SIG = '';   // 数据指纹：静默校对时只有真变了才重绘，避免闪一下
+  /* 隐藏抬头：只改显示、不动真实数据；用 * 按原字符数等长掩码，截图分享时不暴露名称与税号 */
+  let HIDE = false;
+  try { HIDE = localStorage.getItem('inv_titles_hide') === '1'; } catch (e) {}
+  const maskOf = s => '*'.repeat(Array.from(String(s == null ? '' : s)).length);
+  const dispText = s => HIDE ? maskOf(s) : s;
+  function syncHideBtn() {
+    const b = $('hideBtn'); if (!b) return;
+    b.textContent = HIDE ? '显示' : '隐藏';
+    b.classList.toggle('on', HIDE);
+    b.setAttribute('aria-pressed', HIDE ? 'true' : 'false');
+    b.title = HIDE ? '恢复显示抬头与税号' : '隐藏抬头与税号（按字符数显示 *）';
+  }
+  function toggleHide() {
+    HIDE = !HIDE;
+    try { localStorage.setItem('inv_titles_hide', HIDE ? '1' : '0'); } catch (e) {}
+    syncHideBtn(); renderList(); renderCands();
+  }
+  const sigOf = j => { try { return JSON.stringify({i: j.items || [], c: j.candidates || []}); } catch (e) { return ''; } };
+  function applyData(j) {
+    ALL = j.items || []; CANDS = j.candidates || [];
+    SIG = sigOf(j);
+    $('sAll').textContent = ALL.length;
+    $('sCand').textContent = CANDS.length;
+    const week = Date.now() - 7*24*3600*1000;
+    $('sNew').textContent = ALL.filter(x => (x.added||0) >= week).length;
+    renderList(); renderCands();
+  }
+  async function load(soft) {
+    const {ok, j} = await api('/api/titles/list');
+    if (!ok || !j.ok) { if (!soft) toast(j.error || '加载失败'); return; }
+    if (soft && sigOf(j) === SIG) return;
+    applyData(j);
+  }
+  function renderList() {
+    const kw = ($('search').value || '').trim().toLowerCase();
+    const list = ALL.filter(x => !kw || ((x.name||'')+' '+(x.tax_id||'')).toLowerCase().includes(kw));
+    $('list').innerHTML = list.length ? list.map(x => `<div class="u" data-id="${esc(x.id)}">
+      <div class="u-line">
+        <span class="drag${kw ? ' off' : ''}" title="${kw ? '搜索时不可拖拽' : '按住拖动排序'}">⠿</span>
+        <div class="u-main">
+          <div class="em">${esc(dispText(x.name))}</div>
+          <div class="tax">${esc(dispText(x.tax_id))}</div>
+        </div>
+        <button class="del-x" onclick="delTitle('${esc(x.id)}')">删除</button>
+      </div>
+    </div>`).join('') : '<div class="empty"><svg viewBox="0 0 24 24"><path d="M4.6 13.4h3.2l1.2 2.1h6l1.2-2.1h3.2"/><path d="M5.7 6.3 4.6 13.4v3.2a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2v-3.2L18.3 6.3a1.6 1.6 0 0 0-1.5-1.1H7.2a1.6 1.6 0 0 0-1.5 1.1z"/></svg>没有匹配的抬头</div>';
+    bindDrag();
+  }
+  let dragEl = null;
+  function bindDrag() {
+    const kw = ($('search').value || '').trim();
+    document.querySelectorAll('#list .drag').forEach(h => {
+      if (kw) return;   // 搜索结果是子集，禁止拖拽以免打乱全量顺序
+      h.addEventListener('pointerdown', e => {
+        if (dragEl) return;
+        e.preventDefault();
+        dragEl = h.closest('.u');
+        if (!dragEl) return;
+        dragEl.classList.add('dragging');
+        // 移动/抬手挂在 document 捕获阶段：不依赖 setPointerCapture，
+        // 鼠标与手机触屏都能持续收到事件（被拖行 pointer-events:none 也不影响）。
+        const onMove = ev => {
+          if (!dragEl) return;
+          const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+          const target = hit && hit.closest ? hit.closest('#list .u') : null;
+          if (!target || target === dragEl) return;
+          const box = target.getBoundingClientRect();
+          $('list').insertBefore(dragEl, ev.clientY > box.top + box.height/2 ? target.nextSibling : target);
+        };
+        const onUp = () => {
+          document.removeEventListener('pointermove', onMove, true);
+          document.removeEventListener('pointerup', onUp, true);
+          document.removeEventListener('pointercancel', onUp, true);
+          if (!dragEl) return;
+          dragEl.classList.remove('dragging');
+          dragEl = null;
+          saveOrder();
+        };
+        document.addEventListener('pointermove', onMove, true);
+        document.addEventListener('pointerup', onUp, true);
+        document.addEventListener('pointercancel', onUp, true);
+      });
+    });
+  }
+  async function saveOrder() {
+    const ids = Array.from(document.querySelectorAll('#list .u')).map(e => e.dataset.id);
+    if (!ids.length) return;
+    const {j} = await api('/api/titles/reorder', 'POST', {ids});
+    if (j.error) { toast(j.error); return; }
+    const rank = {}; ids.forEach((v,i) => rank[v] = i);
+    ALL.sort((a,b) => (rank[String(a.id)] ?? 1e6) - (rank[String(b.id)] ?? 1e6));
+    SORT = '';
+    ['added','name','tax_id'].forEach(k => $('so-'+k).classList.remove('on'));
+    toast('顺序已保存');
+  }
+  function candKeys() {
+    return Array.from(document.querySelectorAll('#candList input:checked')).map(e => e.value);
+  }
+  function toggleCandAll() {
+    const boxes = Array.from(document.querySelectorAll('#candList input[type=checkbox]'));
+    if (!boxes.length) return;
+    const all = boxes.every(b => b.checked);
+    boxes.forEach(b => { b.checked = !all; });
+    $('candAll').textContent = all ? '全选' : '取消全选';
+  }
+  function renderCands() {
+    $('candN').textContent = CANDS.length ? '(' + CANDS.length + ')' : '';
+    $('candAll').textContent = '全选';
+    // 与「抬头库」同构：左侧勾选框占位 + .u-main 内上下两行，名称与税号左对齐且更紧凑
+    $('candList').innerHTML = CANDS.length ? CANDS.map(c => `<div class="u">
+      <div class="u-line">
+        <input type="checkbox" value="${esc(c.key)}">
+        <div class="u-main">
+          <div class="em">${esc(dispText(c.name))}</div>
+          <div class="tax">${c.tax_id ? esc(dispText(c.tax_id)) + ' · ' : ''}出现 ${esc(c.count||1)} 次</div>
+        </div>
+      </div>
+    </div>`).join('') : '<div class="empty"><svg viewBox="0 0 24 24"><path d="M4.6 13.4h3.2l1.2 2.1h6l1.2-2.1h3.2"/><path d="M5.7 6.3 4.6 13.4v3.2a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2v-3.2L18.3 6.3a1.6 1.6 0 0 0-1.5-1.1H7.2a1.6 1.6 0 0 0-1.5 1.1z"/></svg>暂无待加入候选<br>发票里出现库外抬头时会自动记到这里</div>';
+  }
+  async function addTitle() {
+    const err = $('addErr'); err.textContent = '';
+    const name = ($('tName').value || '').trim();
+    const taxId = ($('tTax').value || '').trim();
+    if (!name) { err.textContent = '请填写抬头名称'; return; }
+    if (!taxId) { err.textContent = '请填写税号'; return; }
+    const {j} = await api('/api/titles/add', 'POST', {name, tax_id: taxId});
+    if (j.error) { err.textContent = j.error; return; }
+    $('tName').value = ''; $('tTax').value = '';
+    toast('已添加 1 条抬头');
+    await load();
+  }
+  async function delTitle(id) {
+    const item = ALL.find(x => x.id === id);
+    if (!await confirmBox('删除抬头', '确定从抬头库删除「' + dispText(item ? item.name : '') + '」？')) return;
+    const {j} = await api('/api/titles/delete', 'POST', {id});
+    if (j.error) { toast(j.error); return; }
+    toast('已删除'); await load();
+  }
+  async function sortBy(field) {
+    const {j} = await api('/api/titles/sort', 'POST', {field});
+    if (j.error) { toast(j.error); return; }
+    SORT = field;
+    ['added','name','tax_id'].forEach(k => $('so-'+k).classList.toggle('on', k === field));
+    await load();
+  }
+  async function promoteCand() {
+    const keys = candKeys();
+    if (!keys.length) { toast('请先勾选候选'); return; }
+    const {j} = await api('/api/titles/promote', 'POST', {keys});
+    if (j.error) { toast(j.error); return; }
+    toast('已加入 ' + (j.added || 0) + ' 条'); await load();
+  }
+  async function dropCand() {
+    const keys = candKeys();
+    if (!keys.length) { toast('请先勾选候选'); return; }
+    await api('/api/titles/drop', 'POST', {keys});
+    toast('已忽略'); await load();
+  }
+  function refresh() { load(); toast('已刷新'); }
+  syncHideBtn();
+  if (window.__INIT__) {
+    applyData(window.__INIT__);
+    /* 页面可能来自浏览器 30s 内的缓存副本：本页刚改过数据就立刻校对，
+       否则空转时静默校对一次，保证列表永远是最新的，而不是先闪一下旧数据 */
+    let dirty = false;
+    try {
+      dirty = sessionStorage.getItem('inv_titles_dirty') === '1';
+      sessionStorage.removeItem('inv_titles_dirty');
+    } catch (e) {}
+    if (dirty) load(true);
+    else setTimeout(() => { if (!dragEl) load(true); }, 900);
+  } else { load(); }
+{% else %}
+  const TEMP_KEY = 'inv_temp_titles_v1';
+  function readTemp() {
+    try { const v = JSON.parse(localStorage.getItem(TEMP_KEY) || '[]'); return Array.isArray(v) ? v : []; }
+    catch(e) { return []; }
+  }
+  function renderTemp() {
+    const v = readTemp();
+    $('tempCount').textContent = v.length;
+    $('tempList').innerHTML = v.length ? v.map(x => `<div class="u">
+      <div class="u-hd"><span class="em">${esc(x.name)}</span></div>
+      <div class="meta">${x.tax_id ? esc(x.tax_id) : '未填税号（只按抬头名称对比）'}</div>
+    </div>`).join('') : '<div class="empty">还没有临时抬头<br>在上方填好点「保存」即可</div>';
+  }
+  function loadTemp() { renderTemp(); }
+  function saveTemp() {
+    const err = $('tempErr'); err.textContent = '';
+    const name = ($('tempName').value || '').trim();
+    const taxId = ($('tempTax').value || '').trim();
+    if (!name) { err.textContent = '请填写抬头名称'; return; }
+    const v = readTemp();
+    if (v.some(x => x.name === name && (x.tax_id || '') === taxId)) {
+      err.textContent = '这条临时抬头已存在'; return;
+    }
+    v.push({name, tax_id: taxId});
+    try { localStorage.setItem(TEMP_KEY, JSON.stringify(v)); }
+    catch(e) { err.textContent = '本机存储不可用，请检查浏览器设置'; return; }
+    $('tempName').value = ''; $('tempTax').value = '';
+    renderTemp(); toast('已添加 1 条（仅本机）');
+  }
+  async function clearTemp() {
+    if (!await confirmBox('清空临时抬头', '将删除本机保存的全部临时抬头，不影响系统抬头库。')) return;
+    localStorage.removeItem(TEMP_KEY);
+    $('tempName').value = ''; $('tempTax').value = '';
+    renderTemp(); toast('已清空');
+  }
+  function refresh() { loadTemp(); toast('已刷新'); }
+  loadTemp();
+{% endif %}
+</script>
+</body>
+</html>
