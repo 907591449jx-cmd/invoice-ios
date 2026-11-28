@@ -157,19 +157,29 @@ final class Issuer {
         let api = "https://api.github.com/repos/907591449jx-cmd/invoice-ios/contents/license-revoke.json"
         guard let url = URL(string: api) else { return (false, "URL 异常") }
 
-        // 1) 同步取当前内容 + sha
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let sem = DispatchSemaphore(value: 0)
+        // 1) 同步取当前内容 + sha（国内访问 api.github.com 常超 10 秒：放宽到 30s 并自动重试一次）
         var metaData: Data?
         var metaResp: URLResponse?
-        URLSession.shared.dataTask(with: req) { d, r, _ in metaData = d; metaResp = r; sem.signal() }.resume()
-        _ = sem.wait(timeout: .now() + 10)
-        guard let md = metaData, let http = metaResp as? HTTPURLResponse, http.statusCode == 200,
+        for _ in 0..<2 {
+            var req = URLRequest(url: url, timeoutInterval: 30)
+            req.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let sem = DispatchSemaphore(value: 0)
+            metaData = nil; metaResp = nil
+            URLSession.shared.dataTask(with: req) { d, r, _ in metaData = d; metaResp = r; sem.signal() }.resume()
+            _ = sem.wait(timeout: .now() + 32)
+            if (metaResp as? HTTPURLResponse)?.statusCode == 200 { break }
+        }
+        guard let md = metaData, let http = metaResp as? HTTPURLResponse else {
+            return (false, "网络异常：连不上 GitHub（可稍后重试）")
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            return (false, "Token 无效或权限不足")
+        }
+        guard http.statusCode == 200,
               let mj = try? JSONSerialization.jsonObject(with: md) as? [String: Any],
               let sha = mj["sha"] as? String else {
-            return (false, "读取黑名单失败（检查网络与 Token）")
+            return (false, "读取黑名单失败（HTTP \(http.statusCode)）")
         }
 
         // 2) 合并撤销项
@@ -184,13 +194,13 @@ final class Issuer {
             list.append(["id": id, "t": Int(Date().timeIntervalSince1970), "note": String(note.prefix(60))])
         }
         cur["revoked"] = list
-        guard let newJSON = try? JSONSerialization.data(withJSONObject: cur, options: [.prettyPrinted]),
-              let newB64 = newJSON.base64EncodedString(options: [.lineLength64Characters]) as String? else {
+        guard let newJSON = try? JSONSerialization.data(withJSONObject: cur, options: [.prettyPrinted]) else {
             return (false, "黑名单序列化失败")
         }
+        let newB64 = newJSON.base64EncodedString()   // 不带换行，API 要求纯 base64
 
         // 3) 写回
-        var put = URLRequest(url: url, timeoutInterval: 10)
+        var put = URLRequest(url: url, timeoutInterval: 30)
         put.httpMethod = "PUT"
         put.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization")
         put.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -207,9 +217,10 @@ final class Issuer {
             status = (r as? HTTPURLResponse)?.statusCode ?? 0
             sem2.signal()
         }.resume()
-        _ = sem2.wait(timeout: .now() + 10)
+        _ = sem2.wait(timeout: .now() + 32)
         guard status == 200 || status == 201 else {
-            return (false, "写入黑名单失败（HTTP \(status)，检查 Token 权限）")
+            if status == 401 || status == 403 { return (false, "Token 无效或权限不足") }
+            return (false, "写入黑名单失败（HTTP \(status)）")
         }
         return (true, "已撤销，该设备下次打开 App 时授权失效")
     }
