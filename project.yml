@@ -20,6 +20,7 @@ targets:
           SDK=$(xcrun --sdk macosx --show-sdk-path)
           swiftc -sdk "$SDK" \
             -o "${TMPDIR:-/tmp}/lic_selftest" \
+            "${SRCROOT}/InvoiceApp/License.swift" \
             "${SRCROOT}/InvoiceApp/LicenseSelfTest.swift" \
             "${SRCROOT}/tools/selftest/main.swift"
           "${TMPDIR:-/tmp}/lic_selftest"
