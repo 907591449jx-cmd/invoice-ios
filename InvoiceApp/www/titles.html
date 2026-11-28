@@ -150,6 +150,16 @@ input{margin-bottom:12px}
 /* 顶部信息条（普通用户） */
 #candN{color:var(--orange)}
 
+
+/* 抬头库折叠：默认收起，点标题展开 */
+.lib-body{display:none}
+.lib-body.on{display:block}
+.lib-tog{cursor:pointer}
+.lib-n{color:var(--muted);font-weight:400;font-size:.86em}
+.lib-arrow{display:inline-block;transition:transform .18s;color:var(--muted);font-size:.9em}
+.lib-tog.open .lib-arrow{transform:rotate(180deg)}
+.sum-i[role="button"]{cursor:pointer}
+.sum-i[role="button"]:active{transform:scale(.98)}
 </style>
 </head>
 <body>
@@ -166,8 +176,8 @@ input{margin-bottom:12px}
 <div class="wrap">
 {% if is_admin %}
   <div class="sum">
-    <div class="sum-i"><b id="sAll">0</b><span>库内抬头</span></div>
-    <div class="sum-i w"><b id="sCand">0</b><span>待加入候选</span></div>
+    <div class="sum-i" role="button" onclick="scrollToLib()"><b id="sAll">0</b><span>库内抬头</span></div>
+    <div class="sum-i w" role="button" onclick="scrollToCand()"><b id="sCand">0</b><span>待加入候选</span></div>
     <div class="sum-i g"><b id="sNew">0</b><span>近 7 天新增</span></div>
   </div>
 
@@ -186,12 +196,11 @@ input{margin-bottom:12px}
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="candCard">
     <div class="ct ct-row">
       <span class="ct-ic"><svg viewBox="0 0 24 24"><path d="M4.6 13.4h3.2l1.2 2.1h6l1.2-2.1h3.2"/><path d="M5.7 6.3 4.6 13.4v3.2a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2v-3.2L18.3 6.3a1.6 1.6 0 0 0-1.5-1.1H7.2a1.6 1.6 0 0 0-1.5 1.1z"/></svg>待加入候选 <span id="candN" style="color:var(--orange)"></span></span>
       <button class="pick" id="candAll" onclick="toggleCandAll()">全选</button>
     </div>
-    <div class="hint">发票里出现过、库里没有的抬头记在这里，勾选后可一键加入或忽略。</div>
     <div id="candList"></div>
     <div class="row">
       <button class="mini ok" onclick="promoteCand()">✓ 加入抬头库</button>
@@ -199,19 +208,32 @@ input{margin-bottom:12px}
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="libCard">
+    <div class="ct ct-row lib-tog" onclick="toggleLib()" role="button" aria-expanded="false" id="libTog">
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><rect x="4" y="4.6" width="16" height="14.8" rx="3.2"/><path d="M8 9.2h8M8 12.6h8M8 16h4.6"/></svg>抬头库 <span id="libN" class="lib-n">0</span> <span class="lib-arrow" id="libArrow">⌄</span></span>
+      <button class="eye" id="hideBtn" type="button" onclick="event.stopPropagation();toggleHide()" aria-pressed="false">隐藏</button>
+    </div>
+    <div id="libBody" class="lib-body">
+      <input id="search" style="margin-bottom:8px" placeholder="搜索抬头或税号" oninput="renderList()" autocomplete="off">
+      <div class="sorts">
+        <button id="so-added" onclick="sortBy('added')">按添加时间</button>
+        <button id="so-name" onclick="sortBy('name')">按名称</button>
+        <button id="so-tax_id" onclick="sortBy('tax_id')">按税号</button>
+      </div>
+      <div class="hint" style="margin-bottom:6px">按住左侧 ⠿ 可拖动调整顺序</div>
+      <div id="list"></div>
+    </div>
+  </div>
+
+  <div class="card" id="ioCard">
     <div class="ct ct-row">
-      <span class="ct-ic"><svg viewBox="0 0 24 24"><rect x="4" y="4.6" width="16" height="14.8" rx="3.2"/><path d="M8 9.2h8M8 12.6h8M8 16h4.6"/></svg>抬头库</span>
-      <button class="eye" id="hideBtn" type="button" onclick="toggleHide()" aria-pressed="false">隐藏</button>
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><path d="M12 4.6v9.8"/><path d="m8.4 10.8 3.6 3.6 3.6-3.6"/><path d="M5.4 17.4h13.2"/></svg>导入 / 导出</span>
     </div>
-    <input id="search" style="margin-bottom:8px" placeholder="搜索抬头或税号" oninput="renderList()" autocomplete="off">
-    <div class="sorts">
-      <button id="so-added" onclick="sortBy('added')">按添加时间</button>
-      <button id="so-name" onclick="sortBy('name')">按名称</button>
-      <button id="so-tax_id" onclick="sortBy('tax_id')">按税号</button>
+    <div class="row">
+      <button class="mini" onclick="exportTitles()">导出 Excel</button>
+      <button class="mini" onclick="pickImport()">导入文件</button>
     </div>
-    <div class="hint" style="margin-bottom:6px">按住左侧 ⠿ 可拖动调整顺序</div>
-    <div id="list"></div>
+    <input type="file" id="impFile" accept=".xlsx,.csv,.txt,.json" style="display:none" onchange="doImport(this)">
   </div>
 {% else %}
   <div class="tipbox">
@@ -352,11 +374,47 @@ input{margin-bottom:12px}
     try { localStorage.setItem('inv_titles_hide', HIDE ? '1' : '0'); } catch (e) {}
     syncHideBtn(); renderList(); renderCands();
   }
+  function toggleLib(force) {
+    const b = $('libBody'), t = $('libTog'), a = $('libArrow');
+    if (!b) return;
+    const open = typeof force === 'boolean' ? force : !b.classList.contains('on');
+    b.classList.toggle('on', open);
+    if (t) { t.classList.toggle('open', open); t.setAttribute('aria-expanded', open ? 'true' : 'false'); }
+    if (a) a.textContent = open ? '⌃' : '⌄';
+  }
+  function scrollToLib() {
+    const b = $('libBody');
+    if (b && !b.classList.contains('on')) toggleLib(true);
+    const c = $('libCard'); if (c) c.scrollIntoView({behavior:'smooth', block:'start'});
+  }
+  function scrollToCand() {
+    const c = $('candCard'); if (c) c.scrollIntoView({behavior:'smooth', block:'start'});
+  }
+  function exportTitles() {
+    try { toast('正在生成 Excel…'); } catch(e) {}
+    location.href = SC('/api/titles/export');
+  }
+  function pickImport() { const i = $('impFile'); if (i) i.click(); }
+  async function doImport(inp) {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { toast('文件不能超过 5MB'); inp.value = ''; return; }
+    const fd = new FormData(); fd.append('file', f);
+    try {
+      const r = await fetch(SC('/api/titles/import'), { method: 'POST', body: fd, credentials: 'same-origin' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) { toast(j.error || ('导入失败 ' + r.status)); inp.value = ''; return; }
+      toast('新增 ' + j.added + ' 条，跳过重复 ' + j.dup + ' 条，无效 ' + j.invalid + ' 条');
+      if (j.added > 0) { toggleLib(true); load(); }
+    } catch (e) { toast('导入出错：' + e.message); }
+    inp.value = '';
+  }
   const sigOf = j => { try { return JSON.stringify({i: j.items || [], c: j.candidates || []}); } catch (e) { return ''; } };
   function applyData(j) {
     ALL = j.items || []; CANDS = j.candidates || [];
     SIG = sigOf(j);
     $('sAll').textContent = ALL.length;
+    const ln = $('libN'); if (ln) ln.textContent = ALL.length;
     $('sCand').textContent = CANDS.length;
     const week = Date.now() - 7*24*3600*1000;
     $('sNew').textContent = ALL.filter(x => (x.added||0) >= week).length;
