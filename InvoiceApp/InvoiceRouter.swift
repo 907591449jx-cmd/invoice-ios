@@ -398,40 +398,148 @@ class InvoiceRouter {
         return .json(["ok": false], status: 404)
     }
 
+    /// 抬头库对比：与网页版 titles.check 语义一致
+    ///  - ok / mismatch / unmatched / skip 四态
+    ///  - 归一化后比对（全角括号、空白、大小写）
+    ///  - 两个维度都不命中时做相似度判断，识别把库内抬头打错字的情况
+    ///  - 只有管理员才写候选库、才返回库内期望值
     private func titlesCheck(_ req: HTTPReq) -> HTTPResp {
         let j = jsonBody(req)
         let invoices = j["invoices"] as? [[String: Any]] ?? []
         let temp = j["temp"] as? [[String: Any]] ?? []
+        let isAdmin: Bool = {
+            guard let email = currentEmail(req), let k = findUserKey(email),
+                  let me = users()[k] as? [String: Any] else { return false }
+            return me["admin"] as? Bool == true
+        }()
+
         var t = titlesData()
         let items = t["items"] as? [[String: Any]] ?? []
-        var unmatched: [[String: Any]] = []
-        var mismatch: [[String: Any]] = []
+        var byName: [String: Set<String>] = [:]
+        var byTax: [String: Set<String>] = [:]
+        var rawName: [String: String] = [:]
+        for it in items {
+            let n = TitlesIO.normName(it["name"] as? String ?? "")
+            let x = TitlesIO.normTax(it["tax_id"] as? String ?? "")
+            if !n.isEmpty { byName[n, default: []].insert(x) }
+            if !x.isEmpty { byTax[x, default: []].insert(n) }
+            if !n.isEmpty, rawName[n] == nil { rawName[n] = it["name"] as? String ?? n }
+        }
+        for it in temp {
+            let n = TitlesIO.normName(it["name"] as? String ?? "")
+            let x = TitlesIO.normTax(it["tax_id"] as? String ?? "")
+            if !n.isEmpty || !x.isEmpty {
+                if !n.isEmpty { byName[n, default: []].insert(x) }
+                if !x.isEmpty { byTax[x, default: []].insert(n) }
+                if !n.isEmpty, rawName[n] == nil { rawName[n] = it["name"] as? String ?? n }
+            }
+        }
+
+        var results: [[String: Any]] = []
+        var newCands: [(String, String)] = []
         for inv in invoices {
-            let buyer = inv["buyer"] as? String ?? ""
-            let tax = inv["tax_id"] as? String ?? ""
-            if buyer.isEmpty { continue }
-            let hit = items.first { it in
-                let n = it["name"] as? String ?? ""
-                let tx = it["tax_id"] as? String ?? ""
-                return (n == buyer && (tx.isEmpty || tx == tax)) || (!tax.isEmpty && tx == tax)
+            let rawN = (inv["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let rawT = (inv["tax_id"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let n = TitlesIO.normName(rawN)
+            let tx = TitlesIO.normTax(rawT)
+            if n.isEmpty && tx.isEmpty {
+                results.append(["status": "skip"])
+                continue
             }
-            if hit == nil {
-                let known = temp.contains { $0["name"] as? String == buyer }
-                if !known { unmatched.append(["buyer": buyer, "tax_id": tax]) }
-            } else if let h = hit, let tx = h["tax_id"] as? String, !tx.isEmpty, !tax.isEmpty, tx != tax {
-                mismatch.append(["buyer": buyer, "tax_id": tax, "expected": tx])
+            let nameHit = !n.isEmpty && byName[n] != nil
+            let taxHit = !tx.isEmpty && byTax[tx] != nil
+            // 都不命中时看是不是把库内抬头打错了字
+            var near: String?
+            if !nameHit && !taxHit && !n.isEmpty {
+                for libN in byName.keys where abs(libN.count - n.count) <= 3 {
+                    let r = Self.similarity(n, libN)
+                    if r >= 0.88, near == nil || r > Self.similarity(n, near!) { near = libN }
+                }
             }
+
+            var status: String
+            if !nameHit && !taxHit && near == nil {
+                status = "unmatched"
+                if isAdmin {
+                    newCands.append((String(rawN.prefix(80)), String(rawT.prefix(20))))
+                }
+            } else {
+                let ok = nameHit && !tx.isEmpty && (byName[n]?.contains(tx) ?? false)
+                status = ok ? "ok" : "mismatch"
+            }
+
+            var r: [String: Any] = ["status": status, "name": rawN, "tax_id": rawT]
+            if status == "mismatch" {
+                let reason: String
+                if n.isEmpty || tx.isEmpty {
+                    reason = "抬头或税号未读到"
+                } else if !nameHit && !taxHit {
+                    reason = "抬头疑为错别字，且税号不符"
+                } else if !nameHit {
+                    reason = "抬头不符（税号在库）"
+                } else if !taxHit {
+                    reason = "税号不符（抬头在库）"
+                } else {
+                    reason = "抬头与税号不属于同一条记录"
+                }
+                r["reason"] = reason
+                if isAdmin {
+                    var expTaxes: [String] = []
+                    var expNames: [String] = []
+                    if nameHit {
+                        expTaxes = (byName[n] ?? []).filter { !$0.isEmpty }.sorted()
+                    } else if taxHit {
+                        expNames = (byTax[tx] ?? []).filter { !$0.isEmpty }.sorted().map { rawName[$0] ?? $0 }
+                    } else if let nr = near {
+                        expNames = [rawName[nr] ?? nr]
+                        expTaxes = (byName[nr] ?? []).filter { !$0.isEmpty }.sorted()
+                    }
+                    r["expect"] = ["tax_ids": expTaxes, "names": expNames]
+                }
+            }
+            results.append(r)
         }
-        var cands = t["candidates"] as? [[String: Any]] ?? []
-        for u in unmatched {
-            let key = (u["buyer"] as? String ?? "") + "|" + (u["tax_id"] as? String ?? "")
-            if !cands.contains(where: { ($0["key"] as? String) == key }) {
-                cands.append(["key": key, "name": u["buyer"] ?? "", "tax_id": u["tax_id"] ?? ""])
+
+        // 库外抬头写入候选（仅管理员），已有则累加次数
+        if !newCands.isEmpty {
+            var cands = t["candidates"] as? [[String: Any]] ?? []
+            var idx: [String: Int] = [:]
+            for (i, c) in cands.enumerated() {
+                let k = (c["key"] as? String) ?? TitlesIO.key(c["name"] as? String ?? "", c["tax_id"] as? String ?? "")
+                idx[k] = i
             }
+            for (rn, rt) in newCands {
+                let k = TitlesIO.key(rn, rt)
+                if let i = idx[k] {
+                    cands[i]["count"] = ((cands[i]["count"] as? Int) ?? 0) + 1
+                    cands[i]["seen"] = nowMS()
+                } else {
+                    idx[k] = cands.count
+                    cands.append(["key": k, "name": rn, "tax_id": rt, "count": 1, "seen": nowMS()])
+                }
+            }
+            t["candidates"] = cands
+            saveTitles(t)
         }
-        t["candidates"] = cands; saveTitles(t)
-        return .json(["ok": true, "unmatched": unmatched, "mismatch": mismatch])
+        return .json(["ok": true, "results": results, "candidates_added": newCands.count])
     }
+
+    /// 两串相似度（等价于 difflib.SequenceMatcher.ratio 的常见近似：2*LCS/总长）
+    private static func similarity(_ a: String, _ b: String) -> Double {
+        let x = Array(a), y = Array(b)
+        if x.isEmpty && y.isEmpty { return 1 }
+        if x.isEmpty || y.isEmpty { return 0 }
+        var prev = Array(repeating: 0, count: y.count + 1)
+        var cur = prev
+        for i in 1...x.count {
+            for j in 1...y.count {
+                cur[j] = x[i-1] == y[j-1] ? prev[j-1] + 1 : max(prev[j], cur[j-1])
+            }
+            prev = cur
+        }
+        return Double(2 * prev[y.count]) / Double(x.count + y.count)
+    }
+
 
     /// 把取数结果转成前端要的扁平记录
     private func buildRecord(idx: Int, url: String, rec: InvoiceRecord?, wanted: Set<String>) -> [String: Any] {
