@@ -154,9 +154,12 @@ input{margin-bottom:12px}
 /* 抬头库折叠：默认收起，点标题展开 */
 .lib-body{display:none}
 .lib-body.on{display:block}
-.lib-tog{cursor:pointer}
+/* 收起时标题行不带 margin，上下只留卡片自身 padding，视觉才垂直居中 */
+.lib-tog{cursor:pointer;margin-bottom:0;min-height:33px}
+.lib-tog.open{margin-bottom:12px}
 .lib-n{color:var(--muted);font-weight:400;font-size:.86em}
-.lib-arrow{display:inline-block;transition:transform .18s;color:var(--muted);font-size:.9em}
+.lib-right{display:inline-flex;align-items:center;gap:9px;flex:none}
+.lib-arrow{display:inline-block;line-height:1;transition:transform .18s;color:var(--muted);font-size:12px}
 .lib-tog.open .lib-arrow{transform:rotate(180deg)}
 .sum-i[role="button"]{cursor:pointer}
 .sum-i[role="button"]:active{transform:scale(.98)}
@@ -210,8 +213,11 @@ input{margin-bottom:12px}
 
   <div class="card" id="libCard">
     <div class="ct ct-row lib-tog" onclick="toggleLib()" role="button" aria-expanded="false" id="libTog">
-      <span class="ct-ic"><svg viewBox="0 0 24 24"><rect x="4" y="4.6" width="16" height="14.8" rx="3.2"/><path d="M8 9.2h8M8 12.6h8M8 16h4.6"/></svg>抬头库 <span id="libN" class="lib-n">0</span> <span class="lib-arrow" id="libArrow">⌄</span></span>
-      <button class="eye" id="hideBtn" type="button" onclick="event.stopPropagation();toggleHide()" aria-pressed="false">隐藏</button>
+      <span class="ct-ic"><svg viewBox="0 0 24 24"><rect x="4" y="4.6" width="16" height="14.8" rx="3.2"/><path d="M8 9.2h8M8 12.6h8M8 16h4.6"/></svg>抬头库 <span id="libN" class="lib-n">0</span></span>
+      <span class="lib-right">
+        <button class="eye" id="hideBtn" type="button" onclick="event.stopPropagation();toggleHide()" aria-pressed="false">隐藏</button>
+        <span class="lib-arrow" id="libArrow">⌄</span>
+      </span>
     </div>
     <div id="libBody" class="lib-body">
       <input id="search" style="margin-bottom:8px" placeholder="搜索抬头或税号" oninput="renderList()" autocomplete="off">
