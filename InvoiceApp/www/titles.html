@@ -177,7 +177,7 @@ input{margin-bottom:12px}
 </header>
 
 <div class="wrap">
-{% if is_admin %}
+
   <div class="sum">
     <div class="sum-i" role="button" onclick="scrollToLib()"><b id="sAll">0</b><span>库内抬头</span></div>
     <div class="sum-i w" role="button" onclick="scrollToCand()"><b id="sCand">0</b><span>待加入候选</span></div>
@@ -241,36 +241,7 @@ input{margin-bottom:12px}
     </div>
     <input type="file" id="impFile" accept=".xlsx,.csv,.txt,.json" style="display:none" onchange="doImport(this)">
   </div>
-{% else %}
-  <div class="tipbox">
-    <b>临时抬头（一次性对比用）</b><br>
-    这里填的抬头只保存在你自己的手机浏览器里，<b>不会上传、不会存进系统抬头库</b>，用完可以一键清空。<br>
-    一次填一条，可重复添加。处理发票时会拿这些抬头和票面核对，不一致会在运行日志里红色提醒。<br>
-    系统抬头库仅管理员可见，你<b>无法查看或预览</b>。
-  </div>
 
-  <div class="card">
-    <div class="ct add-tog" id="tempTog" role="button" aria-expanded="false"
-         onclick="togglePanel('tempTog','tempBody','tempName')">
-      <span class="ct-ic"><svg viewBox="0 0 24 24"><path d="M15.8 4.9 19.1 8.2"/><path d="m5 19 .9-3.7 9.5-9.5a1.7 1.7 0 0 1 2.4 0l1.4 1.4a1.7 1.7 0 0 1 0 2.4l-9.5 9.5L5 19z"/></svg>添加临时抬头</span><span class="add-arrow">⌄</span>
-    </div>
-    <div class="add-body" id="tempBody">
-      <label for="tempName">抬头名称</label>
-      <input id="tempName" type="text" placeholder="请输入公司名称" autocomplete="off">
-      <label for="tempTax">税号（可不填）</label>
-      <input id="tempTax" type="text" placeholder="请输入纳税人识别号" autocomplete="off">
-      <div class="add-hint">每次添加一条，可重复添加；不填税号时只按抬头名称对比。</div>
-      <button class="btn" onclick="saveTemp()">保存（仅存本机）</button>
-      <div class="row"><button class="mini dgr" onclick="clearTemp()">清空临时抬头</button></div>
-      <div class="err" id="tempErr"></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="ct">已保存 <span id="tempCount">0</span> 个临时抬头</div>
-    <div id="tempList"></div>
-  </div>
-{% endif %}
 
   <div class="foot">
     {{ email }} · <a href="{{ base }}/{{ qs }}">返回</a><br>
@@ -360,7 +331,7 @@ input{margin-bottom:12px}
     else { i.blur(); }
   }
 
-{% if is_admin %}
+
   let ALL = [], CANDS = [], SORT = '';
   let SIG = '';   // 数据指纹：静默校对时只有真变了才重绘，避免闪一下
   /* 隐藏抬头：只改显示、不动真实数据；用 * 按原字符数等长掩码，截图分享时不暴露名称与税号 */
@@ -613,45 +584,7 @@ input{margin-bottom:12px}
     if (dirty) load(true);
     else setTimeout(() => { if (!dragEl) load(true); }, 900);
   } else { load(); }
-{% else %}
-  const TEMP_KEY = 'inv_temp_titles_v1';
-  function readTemp() {
-    try { const v = JSON.parse(localStorage.getItem(TEMP_KEY) || '[]'); return Array.isArray(v) ? v : []; }
-    catch(e) { return []; }
-  }
-  function renderTemp() {
-    const v = readTemp();
-    $('tempCount').textContent = v.length;
-    $('tempList').innerHTML = v.length ? v.map(x => `<div class="u">
-      <div class="u-hd"><span class="em">${esc(x.name)}</span></div>
-      <div class="meta">${x.tax_id ? esc(x.tax_id) : '未填税号（只按抬头名称对比）'}</div>
-    </div>`).join('') : '<div class="empty">还没有临时抬头<br>在上方填好点「保存」即可</div>';
-  }
-  function loadTemp() { renderTemp(); }
-  function saveTemp() {
-    const err = $('tempErr'); err.textContent = '';
-    const name = ($('tempName').value || '').trim();
-    const taxId = ($('tempTax').value || '').trim();
-    if (!name) { err.textContent = '请填写抬头名称'; return; }
-    const v = readTemp();
-    if (v.some(x => x.name === name && (x.tax_id || '') === taxId)) {
-      err.textContent = '这条临时抬头已存在'; return;
-    }
-    v.push({name, tax_id: taxId});
-    try { localStorage.setItem(TEMP_KEY, JSON.stringify(v)); }
-    catch(e) { err.textContent = '本机存储不可用，请检查浏览器设置'; return; }
-    $('tempName').value = ''; $('tempTax').value = '';
-    renderTemp(); toast('已添加 1 条（仅本机）');
-  }
-  async function clearTemp() {
-    if (!await confirmBox('清空临时抬头', '将删除本机保存的全部临时抬头，不影响系统抬头库。')) return;
-    localStorage.removeItem(TEMP_KEY);
-    $('tempName').value = ''; $('tempTax').value = '';
-    renderTemp(); toast('已清空');
-  }
-  function refresh() { loadTemp(); toast('已刷新'); }
-  loadTemp();
-{% endif %}
+
 </script>
 </body>
 </html>
