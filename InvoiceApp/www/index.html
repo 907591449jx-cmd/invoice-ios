@@ -47,6 +47,8 @@ body{padding-bottom:calc(104px + var(--safe-bottom))}
   color:var(--orange);font-size:13px;font-weight:600;cursor:pointer}
 .trial-bar b{font-weight:700;text-decoration:underline}
 .trial-bar.show{display:flex}
+/* 已激活的限期卡：剩余天数用绿色，区别于试用的橙色 */
+.trial-bar.live{background:var(--green-soft);border-color:rgba(52,199,89,.28);color:var(--green)}
 /* 缓存管理弹窗 */
 .cm-mask{position:fixed;inset:0;z-index:300;background:rgba(10,20,32,.34);
   -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
@@ -460,14 +462,24 @@ body.is-busy .btn-action::after{display:none}
   const SC = p => BASE + p + (window.__SCQS__ || '');
   // 后端返回 402 = 需要激活：提示并跳到激活页（只跳一次，避免循环）
   let __licJump = false;
-  // 试用期提示条：只在试用中显示
+  // 授权提示条：试期中显示剩余天数；限期卡也显示剩余天数（永久卡不显示）
   window.__loadLicense = async () => {
     try {
       const r = await fetch(SC('/api/license/info'), { credentials: 'same-origin' });
       const j = await r.json();
       const bar = $('trialBar');
       if (!bar) return;
-      if (j.activated) { bar.classList.remove('show'); return; }
+      const link = bar.querySelector('b');
+      if (j.activated) {
+        if (j.permanent) { bar.classList.remove('show'); return; }
+        $('trialText').textContent = '已激活 · 剩余 ' + j.days_left + ' 天';
+        if (link) link.textContent = '查看';
+        bar.classList.add('live');
+        bar.classList.add('show');
+        return;
+      }
+      bar.classList.remove('live');
+      if (link) link.textContent = '去激活';
       if (j.trial_days_left > 0) {
         $('trialText').textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
         bar.classList.add('show');
