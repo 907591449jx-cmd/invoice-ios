@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="电票通">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="{{ base }}/manifest.webmanifest{{ qs }}">
+<link rel="stylesheet" href="{{ base }}/static/glass.css{{ qs }}{{ '&' if qs else '?' }}v={{ build }}">
+<script src="{{ base }}/static/nav.js{{ qs }}{{ '&' if qs else '?' }}v={{ build }}" defer></script>
+<link rel="icon" href="{{ base }}/icon-192.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ base }}/icon-180.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<title>登录 · 电票通</title>
+<style>
+/* —— 登录 / 注册页：居中玻璃卡 —— */
+body{
+  padding-top:0;min-height:100vh;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;padding:24px 18px;
+}
+/* 卡片背后放两团冷光：玻璃要有东西可折射，才不是一块白板 */
+body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(34% 24% at 26% 30%, rgba(138,204,255,.78), transparent 72%),
+    radial-gradient(30% 22% at 80% 62%, rgba(172,230,202,.62), transparent 72%),
+    radial-gradient(38% 20% at 46% 92%, rgba(190,222,255,.50), transparent 74%);
+  filter:blur(2px)}
+@media (prefers-color-scheme: dark){
+  body::after{background:
+    radial-gradient(36% 26% at 18% 34%, rgba(30,110,190,.42), transparent 72%),
+    radial-gradient(32% 24% at 84% 64%, rgba(20,140,125,.30), transparent 72%);}
+}
+.box{
+  position:relative;overflow:hidden;width:100%;max-width:370px;padding:32px 24px 22px;border-radius:32px;
+  background:linear-gradient(180deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.62) 58%,rgba(246,251,255,.68) 100%);
+  -webkit-backdrop-filter:blur(30px) saturate(185%);backdrop-filter:blur(30px) saturate(185%);
+  border:1px solid rgba(255,255,255,1);
+  box-shadow:inset 0 1px 0 #fff, inset 0 -1px 0 rgba(190,220,245,.35),
+    inset 0 0 60px rgba(214,240,255,.35),
+    0 30px 60px -30px rgba(16,42,74,.5), 0 2px 8px rgba(16,42,74,.06);
+  color:var(--ink-body);
+}
+/* 顶缘一道极淡的冰蓝流光，让卡片有受光方向而不是一块平白 */
+.box::before{content:"";position:absolute;left:-20%;right:-20%;top:-58%;height:110%;pointer-events:none;
+  background:radial-gradient(50% 50% at 50% 50%,rgba(176,226,255,.55),transparent 70%);opacity:.55}
+@media (prefers-color-scheme: dark){
+  .box{background:rgba(30,30,33,.62);border-color:rgba(255,255,255,.14);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.12), 0 20px 50px rgba(0,0,0,.6)}
+}
+.logo{
+  position:relative;width:64px;height:64px;border-radius:21px;margin:0 auto 16px;
+  background:var(--accent-fill);
+  -webkit-backdrop-filter:blur(16px) saturate(170%);backdrop-filter:blur(16px) saturate(170%);
+  display:flex;align-items:center;justify-content:center;
+  border:1px solid rgba(255,255,255,.95);
+  box-shadow:inset 0 1px 0 #fff, inset 0 -8px 16px -8px rgba(90,150,205,.35),
+    0 12px 26px -10px rgba(60,140,205,.55);
+}
+.logo svg{width:32px;height:32px;fill:var(--accent-ink)}
+@media (prefers-color-scheme: dark){
+  .logo{border-color:rgba(255,255,255,.18);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 10px 24px rgba(0,0,0,.4)}
+}
+h1{font-size:21px;font-weight:650;text-align:center;letter-spacing:.1px;color:var(--ink)}
+.sub{font-size:13px;color:var(--ink-3);text-align:center;margin:7px 0 22px;letter-spacing:.2px}
+
+.msg{font-size:13px;border-radius:var(--r-sm);padding:0;max-height:0;overflow:hidden;
+  transition:padding .22s,max-height .22s;text-align:center;border:1px solid transparent}
+.msg.show{padding:10px 12px;max-height:200px;margin-bottom:12px}
+.msg.err{background:var(--red-soft);color:var(--red);border-color:rgba(255,59,48,.26)}
+.msg.ok{background:var(--green-soft);color:var(--green);border-color:rgba(52,199,89,.28)}
+.msg.wait{background:var(--orange-soft);color:var(--orange);border-color:rgba(255,149,0,.28)}
+
+/* 按钮与输入框拉开距离，字段之间也留呼吸感 */
+#formLogin .btn,#formReg .btn{margin-top:24px}
+#formLogin input + label,#formReg input + label{margin-top:16px}
+.switch{text-align:center;font-size:13px;color:var(--ink-3);margin-top:16px}
+.switch b{color:var(--blue);cursor:pointer;font-weight:600}
+.contact{
+  margin-top:16px;font-size:12.5px;color:var(--ink-3);text-align:center;line-height:1.8;
+  border-top:1px solid var(--hair);padding-top:13px;letter-spacing:.1px;
+}
+.contact b{color:var(--ink-2);font-weight:600}
+.foot{font-size:13px;color:var(--ink-3);text-align:center;margin-top:18px;line-height:1.8;
+  width:100%;max-width:370px}
+.foot b{color:var(--ink-2)}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="logo">
+    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 8H13V3.5zM7 12h10v1.5H7V12zm0 3h10v1.5H7V15zm0-6h4v1.5H7V9z"/></svg>
+  </div>
+  <h1 id="title">电子发票批量下载</h1>
+  <div class="sub" id="subtitle">请使用管理员分配的账号登录</div>
+
+  <div class="msg" id="msg"></div>
+
+  <div id="formLogin">
+    <label>账号</label>
+    <input id="em" type="text" autocomplete="username" placeholder="请输入账号">
+    <label>密码</label>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="••••••">
+    <button class="btn" id="btnLogin" onclick="doLogin()">登 录</button>
+    <div class="switch">还没有账号？<b onclick="mode('reg')">立即注册</b></div>
+  </div>
+
+  <div id="formReg" style="display:none">
+    <label>账号</label>
+    <input id="rem" type="text" autocomplete="username" placeholder="任意格式，如 姓名/手机号/邮箱">
+    <label>设置密码</label>
+    <input id="rpw" type="password" autocomplete="new-password" placeholder="至少 6 位">
+    <label>确认密码</label>
+    <input id="rpw2" type="password" autocomplete="new-password" placeholder="再输一次">
+    <button class="btn" id="btnReg" onclick="doReg()">注册并提交授权</button>
+    <div class="switch">已有账号？<b onclick="mode('login')">返回登录</b></div>
+  </div>
+
+  <div class="contact">
+    注册后需 <b>管理员审核授权</b> 才能使用<br>
+    如需加急，请联系管理员开通
+  </div>
+</div>
+<div class="foot">批量下载工具 by 江枫 JiangFeng08A</div>
+
+<script>
+  window.__SCQS__ = "{{ qs }}";
+  const BASE = '{{ base }}';
+  const SC = p => BASE + p + (window.__SCQS__ || '');
+  const $ = id => document.getElementById(id);
+  let MODE = 'login';
+
+  function show(text, kind) {
+    const m = $('msg');
+    m.className = 'msg show ' + (kind || 'err');
+    m.innerHTML = text;
+  }
+  function hide() { $('msg').className = 'msg'; }
+
+  function mode(m) {
+    MODE = m; hide();
+    $('formLogin').style.display = m === 'login' ? '' : 'none';
+    $('formReg').style.display = m === 'reg' ? '' : 'none';
+    $('title').textContent = m === 'login' ? '电子发票批量下载' : '注册新账号';
+    $('subtitle').textContent = m === 'login' ? '请使用管理员分配的账号登录' : '注册后需管理员授权，通过后即可使用';
+  }
+
+  function busy(id, on, txt) {
+    const b = $(id); b.disabled = on;
+    if (on) { b.dataset.t = b.textContent; b.textContent = txt || '请稍候…'; }
+    else if (b.dataset.t) { b.textContent = b.dataset.t; }
+  }
+
+  function go() { location.href = BASE + '/' + (window.__SCQS__ || ''); }
+
+  async function post(url, body) {
+    const r = await fetch(SC(url), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    return { ok: r.ok, j };
+  }
+
+  async function doLogin() {
+    const email = $('em').value.trim(), pw = $('pw').value;
+    if (!email || !pw) { show('请输入账号和密码'); return; }
+    hide(); busy('btnLogin', true, '登录中…');
+    try {
+      const { ok, j } = await post('/api/auth/login', { email, password: pw });
+      if (!ok || !j.ok) { show(j.error || '登录失败'); return; }
+      if (j.status === 'pending' || j.status === 'banned') return renderWait(j.status);
+      go();
+    } catch (e) { show('网络异常：' + e.message); }
+    finally { busy('btnLogin', false); }
+  }
+
+  async function doReg() {
+    const email = $('rem').value.trim(), pw = $('rpw').value, pw2 = $('rpw2').value;
+    if (!email) { show('请输入账号'); return; }
+    if (email.length > 64 || /\s/.test(email)) { show('账号最多 64 个字符，且不能包含空格'); return; }
+    if (!pw || pw.length < 6) { show('密码至少 6 位'); return; }
+    if (pw !== pw2) { show('两次输入的密码不一致'); return; }
+    hide(); busy('btnReg', true, '提交中…');
+    try {
+      const { ok, j } = await post('/api/auth/register', { email, password: pw });
+      if (!ok || !j.ok) { show(j.error || '注册失败'); return; }
+      if (j.status === 'approved') { go(); return; }
+      renderWait(j.status || 'pending');
+    } catch (e) { show('网络异常：' + e.message); }
+    finally { busy('btnReg', false); }
+  }
+
+  function renderWait(status, email) {
+    const banned = status === 'banned';
+    $('formLogin').style.display = 'none';
+    $('formReg').style.display = 'none';
+    $('title').textContent = banned ? '账号已停用' : '已提交，等待授权';
+    $('subtitle').textContent = banned ? '该账号已被管理员停用' : '管理员审核通过后即可使用';
+    show(banned
+      ? '如需恢复使用，请联系管理员重新开通。'
+      : '账号 <b>' + (email || $('rem').value.trim() || $('em').value.trim()) + '</b> 已登记。<br>管理员授权后，刷新本页面即可使用。',
+      'wait');
+  }
+
+  ['em', 'pw'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); }));
+  ['rem', 'rpw', 'rpw2'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') doReg(); }));
+
+  // 已登录则直接进入
+  fetch(SC('/api/auth/me')).then(r => r.json()).then(j => {
+    if (j && j.ok && (j.status === 'approved' || j.status === 'trial')) go();
+  }).catch(() => {});
+  if (location.search.indexOf('reg=1') > -1) mode('reg');
+  // 从首页被挡回来（未授权 / 账号被停用）：直接显示等待提示，不再让人重复输密码
+  if (location.search.indexOf('wait=1') > -1) {
+    fetch(SC('/api/auth/me')).then(r => r.json()).then(j => {
+      if (j && j.ok) renderWait(j.status, j.email);
+    }).catch(() => {});
+  }
+</script>
+</body>
+</html>
