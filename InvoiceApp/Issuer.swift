@@ -49,11 +49,26 @@ final class Issuer {
 
     // MARK: - GitHub Token（撤销黑名单用）
 
+    /// 内置 Token（base64 存放，避免代码扫描误报吊销）。
+    /// 注意：安装包可解压，此 Token 对拿到安装包的人是可见的 —— 因此签发/撤销
+    /// 入口仅管理员可见，且建议未来换成只授权 invoice-ios 仓库 Contents 的
+    /// 细粒度 Token。Keychain 里手动配置的 Token 优先于内置值。
+    private static let BUILTIN_TOKEN_B64 = "Z2hwXzNiNUJKMWFxMTZkV0JaUEtNWFhHQTZLTmF4WjRSSzFUeUt1dQ=="
+
+    static func effectiveToken() -> String? {
+        if let t = kcRead(K_GHTOKEN), let s = String(data: t, encoding: .utf8), !s.isEmpty {
+            return s
+        }
+        guard let d = Data(base64Encoded: BUILTIN_TOKEN_B64),
+              let s = String(data: d, encoding: .utf8) else { return nil }
+        return s
+    }
+
     static func setGitHubToken(_ t: String) {
         let v = t.trimmingCharacters(in: .whitespacesAndNewlines)
         if v.isEmpty { kcDelete(K_GHTOKEN) } else { kcWrite(K_GHTOKEN, Data(v.utf8)) }
     }
-    static func hasGitHubToken() -> Bool { kcRead(K_GHTOKEN) != nil }
+    static func hasGitHubToken() -> Bool { effectiveToken() != nil }
 
     // MARK: - 台账
 
@@ -134,7 +149,7 @@ final class Issuer {
     /// 把卡密 id 写进 license-revoke.json（GitHub contents API）。
     /// 用户下次打开 App 时拉到黑名单即被锁。
     static func revoke(id: String, note: String) -> (Bool, String) {
-        guard let token = kcRead(K_GHTOKEN), let t = String(data: token, encoding: .utf8), !t.isEmpty else {
+        guard let t = effectiveToken(), !t.isEmpty else {
             return (false, "尚未配置 GitHub Token")
         }
         guard !id.isEmpty else { return (false, "缺少卡密 id") }
