@@ -75,6 +75,23 @@ class InvoiceRouter {
         if p == "/api/license/info" && req.method == "GET" { return licenseInfo() }
         if p == "/api/license/activate" && req.method == "POST" { return licenseActivate(req) }
 
+        // 卡密签发：仅管理员
+        if p.hasPrefix("/api/issuer/") {
+            guard let email = currentEmail(req), let k = findUserKey(email),
+                  let rec = users()[k] as? [String: Any], rec["admin"] as? Bool == true else {
+                return .json(["ok": false, "error": "仅管理员可用"], status: 403)
+            }
+            switch (p, req.method) {
+            case ("/api/issuer/info", "GET"): return issuerInfo()
+            case ("/api/issuer/import", "POST"): return issuerImport(req)
+            case ("/api/issuer/forget", "POST"): Issuer.forgetKey(); return .json(["ok": true])
+            case ("/api/issuer/token", "POST"): return issuerToken(req)
+            case ("/api/issuer/issue", "POST"): return issuerIssue(req)
+            case ("/api/issuer/revoke", "POST"): return issuerRevoke(req)
+            default: return .json(["ok": false, "error": "不支持的接口"], status: 404)
+            }
+        }
+
         if p.hasPrefix("/api/admin/") { return admin(req) }
         if p.hasPrefix("/api/titles/") { return titles(req) }
 
@@ -120,6 +137,14 @@ class InvoiceRouter {
         else if p == "/admin" { p = "/admin.html" }
         else if p == "/titles" { p = "/titles.html" }
         else if p == "/activate" { p = "/activate.html" }
+        else if p == "/issuer" {
+            // 管理员专用签发页：其他人按 404 处理
+            guard let email = cookieEmail(headers), let k = findUserKey(email),
+                  let rec = users()[k] as? [String: Any], rec["admin"] as? Bool == true else {
+                return HTTPResp(status: 404)
+            }
+            p = "/issuer.html"
+        }
         if p == "/sw.js" { return .data(Data(), type: "text/javascript", extra: ["Cache-Control": "no-store"]) }
         if p == "/manifest.webmanifest" {
             let m: [String: Any] = [
@@ -223,6 +248,7 @@ class InvoiceRouter {
 
     /// 授权状态查询：设备码、试用剩余、是否已激活
     private func licenseInfo() -> HTTPResp {
+        License.refreshRevokes()          // 打开激活页时顺带更新撤销黑名单
         let st = License.state()
         var d = st.asDict
         d["ok"] = true
@@ -249,6 +275,43 @@ class InvoiceRouter {
         d["ok"] = true
         d["message"] = msg
         return .json(d)
+    }
+
+    // MARK: - 卡密签发（管理员）
+
+    private func issuerInfo() -> HTTPResp {
+        var d = Issuer.ledgerDict()
+        d["ok"] = true
+        return .json(d)
+    }
+
+    private func issuerImport(_ req: HTTPReq) -> HTTPResp {
+        let hex = jsonBody(req)["key"] as? String ?? ""
+        let (ok, msg) = Issuer.importKey(hex)
+        return .json(ok ? ["ok": true, "public_key": msg] : ["ok": false, "error": msg],
+                     status: ok ? 200 : 400)
+    }
+
+    private func issuerToken(_ req: HTTPReq) -> HTTPResp {
+        Issuer.setGitHubToken(jsonBody(req)["token"] as? String ?? "")
+        return .json(["ok": true, "has": Issuer.hasGitHubToken()])
+    }
+
+    private func issuerIssue(_ req: HTTPReq) -> HTTPResp {
+        let j = jsonBody(req)
+        let dev = j["dev"] as? String ?? ""
+        let days = (j["days"] as? Int) ?? ((j["days"] as? Double).map { Int($0) } ?? 0)
+        let note = (j["note"] as? String ?? "").prefix(60)
+        let (ok, result) = Issuer.issue(dev: dev, days: max(0, min(3650, days)), note: String(note))
+        if ok { return .json(["ok": true, "result": result]) }
+        return .json(["ok": false, "error": "\(result)"], status: 400)
+    }
+
+    private func issuerRevoke(_ req: HTTPReq) -> HTTPResp {
+        let j = jsonBody(req)
+        let (ok, msg) = Issuer.revoke(id: j["id"] as? String ?? "",
+                                      note: j["note"] as? String ?? "")
+        return .json(["ok": ok, ok ? "message" : "error": msg], status: ok ? 200 : 400)
     }
 
     /// 受保护功能的授权检查。返回非 nil 表示要拦下来。
