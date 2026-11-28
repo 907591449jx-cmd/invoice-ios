@@ -1,0 +1,1840 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="电票通">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="wb-uid" content="{{ email }}">
+<meta name="wb-build" content="{{ build }}">
+<link rel="manifest" href="{{ base }}/manifest.webmanifest{{ qs }}">
+<link rel="stylesheet" href="{{ base }}/static/glass.css{{ qs }}{{ '&' if qs else '?' }}v={{ build }}">
+<script src="{{ base }}/static/nav.js{{ qs }}{{ '&' if qs else '?' }}v={{ build }}" defer></script>
+<link rel="icon" href="{{ base }}/icon-192.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ base }}/icon-180.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<title>电票通</title>
+<script>window.__SCQS__ = "{{ qs }}";</script>
+<style>
+/* —— 工具首页专属样式（公共材质 / 顶栏 / 卡片 / 输入 / 主按钮见 glass.css） —— */
+body{padding-bottom:calc(104px + var(--safe-bottom))}
+
+/* 账号浮层 */
+.user-menu{
+  /* 宽度按内容自适应（最宽的那一项决定），不再写死固定宽：菜单只有三四行文字时
+     不会在右侧留出一大片空白；账号名特别长时用 max-width 兜住，超长省略。
+     右侧内边距 19px（比左侧 6px 多 13px）：右边多留一段呼吸空间，
+     账号名与菜单文字块在弹窗里视觉上偏左，不再像贴着右边缘 */
+  position:fixed;right:12px;top:calc(56px + var(--safe-top) - 2px);z-index:200;
+  width:max-content;max-width:calc(100vw - 24px);
+  padding:6px;border-radius:var(--r-md);
+  background:var(--glass-solid);
+  -webkit-backdrop-filter:var(--blur-a);backdrop-filter:var(--blur-a);
+  border:1px solid var(--glass-line);
+  box-shadow:var(--glass-shadow), inset 0 1px 0 var(--glass-hi);
+  color:var(--glass-ink);display:none;
+}
+.user-menu.show{display:block}
+/* 左右内边距说明：
+   左侧 12px：账号名笔画落在 19px（相对弹窗左缘），是整个菜单最靠左的一条视觉线；
+   图标列左侧 9px：图标是 19px 描边图、viewBox 24 内有留白，笔画从 19.8px 起，
+                  与账号名 19.3px 基本同一条线（差 0.5px），看起来才是真正左对齐；
+   右侧 25px（图标行 28px）：比左侧多留一段呼吸空间，文字块整体偏左，不贴右边缘 */
+.um-mail{font-size:13px;color:var(--ink-3);padding:9px 25px 10px 12px;border-bottom:1px solid var(--hair);
+  margin-bottom:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.um-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:11px 30px 11px 10px;
+  border-radius:12px;line-height:1.2;
+  font-size:15px;font-weight:500;color:var(--ink-body);text-decoration:none;
+  background:none;border:none;cursor:pointer;font-family:inherit;
+  white-space:nowrap;              /* 自适应宽度下不让文字折行，宽度由最长文案决定 */
+  transition:background .18s ease}
+.um-ic{width:19px;height:22px;flex:none;display:flex;align-items:center;justify-content:center}
+.um-ic svg{width:19px;height:19px;fill:none;stroke:var(--accent-ink);
+  stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.um-item:active{background:var(--press)}
+.um-item.danger{color:var(--red);font-weight:600}
+.um-item.danger .um-ic svg{stroke:var(--red)}
+
+.main{max-width:600px;margin:0 auto;padding:15px 14px 4px;display:flex;flex-direction:column;gap:13px}
+
+/* 顶部提示条：实面，无左侧竖线。单行文字用 flex 垂直居中：
+   line-height 的上下半行距在中文里并不对称（字面偏上约 2px），
+   所以不用 padding 撑，改用 align-items:center + 2px 上内边距找齐字面中心 */
+.tip-bar{
+  position:relative;display:flex;align-items:center;justify-content:flex-start;
+  background:linear-gradient(135deg,rgba(214,240,255,.92) 0%,rgba(240,250,255,.86) 46%,rgba(255,255,255,.80) 100%);
+  border:1px solid rgba(255,255,255,.92);border-radius:var(--r-md);
+  padding:2px 16px 0;min-height:52px;
+  font-size:13px;line-height:1.5;color:var(--ink-body);
+  -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
+  box-shadow:inset 0 1px 0 #fff, 0 10px 24px -16px rgba(40,110,170,.45);
+}
+.tip-bar b{color:#14608F;font-weight:600}
+.tip-bar .tip-sep{font-style:normal;font-weight:400;color:var(--ink-3);padding:0 5px}
+@media (prefers-color-scheme: dark){
+  .tip-bar{background:linear-gradient(135deg,rgba(16,84,190,.28),rgba(10,110,220,.14) 60%,rgba(255,255,255,.04));
+    border-color:rgba(255,255,255,.10)}
+  .tip-bar b{color:#8FD2FA}
+}
+.log-sign{color:var(--ink-3)}
+
+.card{padding:16px 18px}
+.card-title{font-size:15px;font-weight:650;color:var(--ink);letter-spacing:-.2px;
+  line-height:1.3;min-height:26px;
+  margin-bottom:12px;display:flex;align-items:center;gap:9px}
+.card-title .dot{width:3px;height:14px;border-radius:2px;flex:none;
+  background:linear-gradient(180deg,#B0E2FF,#4A93CF)}
+
+/* 可折叠卡片（下载选项）：默认收纳，只留标题 + 箭头，省掉一整屏高度。
+   展开动画用 grid-template-rows 0fr↔1fr，不用 JS 量高度，内容多高都跟得上 */
+.card-fold{padding-bottom:15px}
+.card-fold .card-title{margin-bottom:0}
+.fold-head{
+  width:100%;
+  margin:0;padding:0;border:0;background:none;
+  /* 只补按钮默认缺失的字体族；字号 / 字重 / 行高沿用 .card-title，
+     否则按钮会退回 UA 默认的 16px / 400，看起来和另外两个标题不是一套 */
+  font-family:inherit;color:inherit;text-align:left;cursor:pointer;
+  -webkit-appearance:none;appearance:none;
+  -webkit-tap-highlight-color:transparent;
+  transition:opacity .18s ease;
+}
+.fold-head:active{opacity:.6}
+.fold-head:focus-visible{outline:2px solid var(--accent-line);outline-offset:5px;border-radius:6px}
+.fold-arrow{
+  margin-left:auto;flex:none;width:18px;height:18px;
+  fill:none;stroke:var(--ink-3);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  transition:transform .34s var(--ease-spring),stroke .2s ease;
+}
+.card-fold.fold-open .fold-arrow{transform:rotate(180deg);stroke:var(--accent-ink)}
+.fold-body{display:grid;grid-template-rows:minmax(0,0fr);visibility:hidden;
+  transition:grid-template-rows .34s var(--ease-spring),visibility 0s linear .34s}
+.card-fold.fold-open .fold-body{grid-template-rows:minmax(0,1fr);visibility:visible;
+  transition:grid-template-rows .34s var(--ease-spring),visibility 0s}
+.fold-inner{overflow:hidden;min-height:0;padding-top:12px}
+
+/* 统计卡：单行「数字 + 标签」，整行高度与区块标题行一致（30px），不占第二行 */
+.stat-card{padding:12px 18px 10px}
+/* 单行后不再需要竖线分隔：色差 + 标签已能分组，省下的宽度留给大数字和金额 */
+/* 允许换行只作为极端兜底（320 宽 + 七位数金额才会触发），常态永远是一行 */
+.stats{display:flex;align-items:center;gap:13px 13px;flex-wrap:wrap;row-gap:3px;
+  white-space:nowrap;min-height:26px}
+.sc{display:flex;flex-direction:row;align-items:baseline;gap:4px;flex:0 0 auto}
+.sc+.sc{padding-left:0;margin-left:0}
+.sc b{font-size:16px;font-weight:650;line-height:1;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.sc span{font-size:11px;color:var(--ink-3);letter-spacing:.2px}
+.c-ink{color:var(--ink)}
+.c-ok{color:var(--green)}
+.c-fail{color:var(--red)}
+.stats .sc-right{margin-left:auto;display:flex;align-items:baseline;gap:6px;flex:none}
+.stat-amount-value{font-size:15px;font-weight:650;letter-spacing:-.3px;color:var(--blue);font-variant-numeric:tabular-nums}
+.time-badge{flex:none;font-size:11px;font-weight:500;color:var(--ink-2);background:var(--press);
+  padding:1px 6px;border-radius:var(--r-pill);line-height:1.5;font-variant-numeric:tabular-nums}
+.progress-wrap{margin:7px 0 0}
+/* 日志标题右侧的小按钮：取消 / 重试失败。只在处理中或出现失败时出现，平时不占位 */
+.btn-mini{font-size:12px;line-height:1;padding:6px 12px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--glass-line);background:transparent;color:var(--glass-ink);opacity:.78}
+.btn-mini:active{transform:scale(.97)}
+.btn-mini.danger{color:#d64545;border-color:rgba(214,69,69,.38);opacity:.92}
+.progress-bar{width:100%;height:3px;background:rgba(16,42,74,.08);border-radius:3px;overflow:hidden}
+.progress-fill{height:100%;width:0%;border-radius:4px;transition:width .5s var(--ease-spring);
+  background:linear-gradient(90deg,rgba(150,185,232,.85),rgba(96,132,196,.75))}
+
+/* 链接输入区 */
+textarea{min-height:168px;padding:14px 15px;border-radius:18px}
+.ta-wrap{position:relative}
+.ta-ph{position:absolute;top:14px;left:15px;right:15px;z-index:2;max-height:calc(100% - 30px);overflow:hidden;
+  pointer-events:none;color:var(--ink-3);
+  font-family:-apple-system,"PingFang SC","Microsoft YaHei",monospace;
+  font-size:13px;line-height:1.7;word-break:break-all}
+.ta-ph .t{color:var(--ink-3);font-weight:500}
+
+/* 小按钮：玻璃胶囊 */
+.action-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+.btn-action{
+  position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:5px;
+  height:44px;padding:0 6px;border-radius:var(--r-pill);
+  background:var(--ctl-bg);color:var(--ink-body);border:1px solid var(--ctl-line);
+  -webkit-backdrop-filter:var(--blur-b);backdrop-filter:var(--blur-b);
+  font-size:13px;font-weight:600;white-space:nowrap;user-select:none;
+  box-shadow:var(--ctl-hi), var(--ctl-shadow);
+  transition:transform .28s var(--ease-spring),background .2s ease;
+}
+.btn-action svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;
+  stroke-linecap:round;stroke-linejoin:round;color:var(--accent-ink);flex:none}
+.btn-action::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.5) 50%,transparent 70%);
+  transform:translateX(-120%);transition:transform .5s var(--ease-spring)}
+.btn-action:active{transform:scale(.96);background:var(--press)}
+.btn-action:active::after{transform:translateX(120%)}
+
+/* 复制：蓝色玻璃，语义明确 */
+.btn-copy{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  height:26px;width:100px;padding:0 10px;font-variant-numeric:tabular-nums;border-radius:var(--r-pill);
+  background:rgba(176,226,255,.55);color:var(--accent-ink);border:1px solid var(--accent-line);
+  -webkit-backdrop-filter:var(--blur-b);backdrop-filter:var(--blur-b);
+  font-size:13px;font-weight:600;white-space:nowrap;
+  transition:transform .28s var(--ease-spring),background .2s ease;
+}
+.btn-copy:active{transform:scale(.94)}
+.btn-copy:disabled{color:var(--ink-3);background:var(--press);border-color:var(--hair);cursor:not-allowed}
+.btn-copy.copied{background:var(--green-soft);color:var(--green);border-color:rgba(52,199,89,.3)}
+.btn-copy.failed{background:var(--red-soft);color:var(--red);border-color:rgba(255,59,48,.3)}
+/* 链接计数：只读数值，不是按钮，不能给它按钮的外观（描边 / 填充 / 投影）
+   读法与统计区的金额一致：深蓝字 + 等宽数字，安静地贴在「复制」左边 */
+.link-counter{
+  display:inline-flex;align-items:center;margin-right:2px;
+  color:var(--accent-ink);font-size:13px;font-weight:600;
+  font-variant-numeric:tabular-nums;letter-spacing:.2px;
+}
+
+/* 下载选项 */
+.chk-group{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.chk-item{
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  height:44px;padding:0 6px;border-radius:16px;
+  background:var(--soft-bg);
+  border:1px solid var(--track-line);
+  font-size:13px;font-weight:500;color:var(--ink-body);cursor:pointer;user-select:none;white-space:nowrap;
+  box-shadow:inset 0 1px 0 #fff, 0 1px 2px rgba(16,42,74,.04);
+  transition:background .2s ease,transform .28s var(--ease-spring),border-color .2s ease,box-shadow .2s ease;
+}
+.chk-item input{position:absolute;opacity:0;width:0;height:0}
+.chk-item .box{
+  width:18px;height:18px;border-radius:6px;border:1.5px solid var(--hair-chk);
+  background:transparent;display:inline-flex;align-items:center;justify-content:center;
+  flex-shrink:0;transition:background .2s ease,border-color .2s ease;
+}
+.chk-item .box svg{width:12px;height:12px;fill:#16406F;opacity:0;transition:opacity .15s}
+.chk-item.active{background:var(--accent-fill);border-color:rgba(255,255,255,.92);
+  box-shadow:inset 0 1px 0 #fff, 0 6px 14px -8px rgba(60,140,205,.55)}
+.chk-item.active .box svg{opacity:1}
+.chk-item:active{transform:scale(.97)}
+.buyer-chk{margin-top:10px;height:48px;justify-content:flex-start;padding:0 14px;gap:9px}
+
+/* 运行日志：实面，状态用颜色 + 圆点 */
+.log-box{
+  background:var(--field-bg);color:var(--ink-body);
+  padding:14px 16px;border-radius:18px;height:210px;overflow-y:auto;
+  box-shadow:inset 0 1px 3px rgba(16,42,74,.06);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans SC","Apple Color Emoji","Segoe UI Emoji",sans-serif;
+  font-size:13px;line-height:1.85;white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;border:1px solid var(--hair)
+}
+.log-box::-webkit-scrollbar{width:4px}
+.log-box::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:4px}
+.log-box::-webkit-scrollbar-track{background:transparent}
+.log-ln{padding-left:0}
+.log-err,.log-warn,.log-bad{position:relative;padding-left:12px}
+.log-err::before,.log-warn::before,.log-bad::before{
+  content:"";position:absolute;left:0;top:.72em;width:6px;height:6px;border-radius:50%}
+.log-ok{color:var(--green);font-weight:500}
+.log-err{color:var(--red)}
+.log-err::before,.log-bad::before{background:var(--red)}
+.log-warn{color:var(--orange)}
+.log-warn::before{background:transparent;border:1.5px solid var(--orange);box-sizing:border-box}
+.log-bad{color:var(--red);font-weight:600}
+.log-info{color:var(--ink-2)}
+.log-sign{color:var(--ink-3);font-size:12px}
+.log-amt{color:var(--blue);font-weight:600;font-variant-numeric:tabular-nums}
+.buyer-summary{margin-top:10px;font-size:13px;line-height:1.8;color:var(--ink-2)}
+
+/* 底部操作坞：A 档玻璃悬浮 */
+.bottom-bar{
+  position:fixed;bottom:0;left:0;right:0;z-index:99;
+  display:grid;grid-template-columns:1fr 1fr;gap:12px;
+  padding:10px max(14px, calc((100% - 600px)/2 + 14px)) calc(10px + var(--safe-bottom));
+  background:linear-gradient(180deg,rgba(255,255,255,.90) 0%,rgba(252,254,255,.80) 100%);
+  -webkit-backdrop-filter:var(--blur-a);backdrop-filter:var(--blur-a);
+  border-top:.5px solid rgba(255,255,255,.9);
+  border-radius:var(--r-lg) var(--r-lg) 0 0;
+  box-shadow:0 -14px 34px -18px rgba(16,42,74,.35), inset 0 1px 0 var(--glass-hi);
+}
+@media (prefers-color-scheme: dark){
+  .bottom-bar{background:rgba(20,20,22,.72)}
+}
+.btn{height:52px;border-radius:var(--r-pill);font-size:17px;font-weight:600;letter-spacing:.3px;
+  position:relative;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  padding:0 14px;line-height:1;
+  border-color:rgba(255,255,255,.95);
+  box-shadow:inset 0 1px 0 #fff, inset 0 -1px 0 rgba(120,180,225,.18),
+    0 10px 24px -10px rgba(60,140,205,.55)}
+/* 液态高光：按钮上缘一层白色反光，制造玻璃厚度 */
+.btn-primary::before{content:"";position:absolute;left:1px;right:1px;top:1px;height:52%;pointer-events:none;
+  border-radius:var(--r-pill);background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,0))}
+.btn svg{width:19px;height:19px;flex:none;display:block;fill:none;stroke:currentColor;stroke-width:1.75;
+  stroke-linecap:round;stroke-linejoin:round}
+.btn-primary{color:var(--accent-ink)}
+.btn-success{
+  background:var(--green-fill);
+  color:var(--green-ink);
+  border:1px solid rgba(255,255,255,.9);
+  -webkit-backdrop-filter:var(--blur-b);backdrop-filter:var(--blur-b);
+  box-shadow:inset 0 1px 0 var(--glass-hi);
+}
+.btn:active:not(:disabled){transform:scale(.96)}
+.btn:disabled{cursor:not-allowed;background:rgba(120,120,128,.14);color:var(--ink-3);
+  border:1px solid var(--hair);box-shadow:none;filter:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+@media (prefers-color-scheme: dark){
+  .btn:disabled{background:rgba(255,255,255,.13);color:var(--ink-3);border-color:rgba(255,255,255,.10)}
+  .btn-success{background:var(--green-fill);color:var(--green-ink);border-color:rgba(255,255,255,.16)}
+}
+
+/* 窄屏 */
+@media (max-width:400px){
+  .stats{gap:11px}
+  .sc b{font-size:15.5px}
+  .sc span{font-size:10.5px}
+  .stat-amount-value{font-size:14.5px}
+  .time-badge{font-size:10.5px;padding:1px 5px}
+}
+@media (max-width:345px){
+  .stats{gap:8px}
+  .sc{gap:3px}
+  .sc b{font-size:15px}
+  .sc span{font-size:9.5px}
+  .stat-amount-value{font-size:13.5px}
+  .time-badge{font-size:10px;padding:1px 4px}
+}
+@media (max-width:320px){.action-grid,.chk-group{grid-template-columns:repeat(2,1fr)}}
+
+/* 关键态：降通透、提对比 */
+body.is-busy .header{background:var(--nav-glass-solid)}
+body.is-busy .bottom-bar{background:rgba(250,250,252,.92)}
+body.is-busy .btn-action{background:rgba(120,120,128,.16)}
+body.is-busy .btn-action::after{display:none}
+@media (prefers-color-scheme: dark){
+  body.is-busy .bottom-bar{background:rgba(24,24,26,.94)}
+  body.is-busy .btn-action{background:rgba(255,255,255,.12)}
+  .chk-item.active{border-color:rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+}
+</style>
+</head>
+<body>
+<header class="header">
+  <div class="header-inner">
+    <span class="header-icon"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 8H13V3.5zM7 12h10v1.5H7V12zm0 3h10v1.5H7V15zm0-6h4v1.5H7V9z"/></svg></span>
+    <h1>电子发票批量下载</h1>
+  </div>
+  <button class="avatar" id="avatar" onclick="toggleUserMenu(event)" title="{{ email }}"><svg viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-4.42 0-8 2.24-8 5v1h16v-1c0-2.76-3.58-5-8-5z"/></svg></button>
+  <div class="user-menu" id="userMenu">
+    <div class="um-mail">{{ email }}</div>
+    <a class="um-item" href="{{ base }}/titles{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M14 2.8H7.2A2.2 2.2 0 0 0 5 5v14a2.2 2.2 0 0 0 2.2 2.2h9.6A2.2 2.2 0 0 0 19 19V7.8L14 2.8z"/><path d="M13.8 3v5h5"/><path d="M8.4 13h7.2M8.4 16.4h4.4"/></svg></span>抬头管理</a>
+    {% if is_admin %}<a class="um-item" href="/admin{{ qs }}"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M12 2.8 4.6 5.9v5.5c0 4.5 3.1 8.6 7.4 9.7 4.3-1.1 7.4-5.2 7.4-9.7V5.9L12 2.8z"/><path d="m9 11.9 2.2 2.2 4-4"/></svg></span>授权管理</a>{% endif %}
+    <button class="um-item danger" onclick="doLogout()"><span class="um-ic"><svg viewBox="0 0 24 24"><path d="M10 4.5H6.6A2.1 2.1 0 0 0 4.5 6.6v10.8a2.1 2.1 0 0 0 2.1 2.1H10"/><path d="m14.5 8 4 4-4 4"/><path d="M18.5 12H9"/></svg></span>退出登录</button>
+  </div>
+</header>
+
+<div class="main">
+  <div class="tip-bar">
+    已适配：<b>中石油</b><i class="tip-sep">·</i><b>中石化</b><i class="tip-sep">·</i><b>诺诺</b><i class="tip-sep">·</i><b>其他直链</b>
+  </div>
+
+  <div class="card stat-card">
+    <div class="stats">
+      <div class="sc"><b class="c-ink" id="statTotal">0</b><span>总计</span></div>
+      <div class="sc"><b class="c-ok" id="statOk">0</b><span>成功</span></div>
+      <div class="sc"><b class="c-fail" id="statFail">0</b><span>失败</span></div>
+      <span class="sc-right">
+        <span class="stat-amount-value" id="statAmount">¥0.00</span>
+        <span class="time-badge" id="statTime">--</span>
+      </span>
+    </div>
+    <div class="progress-wrap"><div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="dot"></span>发票链接
+      <div style="margin-left:auto; display:flex; align-items:center; gap:8px;">
+        <span class="link-counter" id="linkCount">0 条链接</span>
+        <button class="btn-copy" id="btnCopy" onclick="copyWithTotal()">复制</button>
+      </div>
+    </div>
+    <div class="ta-wrap">
+      <textarea id="urlList" placeholder=" "></textarea>
+      <div class="ta-ph" id="urlPh" aria-hidden="true"><span class="t">粘贴含发票链接的文本，每行一个</span><br>https://nnfp.jss.com.cn/xxxx<br>https://i.kunlunjyk.com/?file=xxxx.zip<br>https://invoice.sinopec.com/xxxx<br>https://xxx.aliyuncs.com/xxx.pdf<br>https://www.95105888.com/wyfp/xxx</div>
+    </div>
+    <div class="action-grid">
+      <button class="btn-action" onclick="pasteFromClipboard()"><svg viewBox="0 0 24 24"><path d="M9 4.2H7.4A1.4 1.4 0 0 0 6 5.6v13.2a1.4 1.4 0 0 0 1.4 1.4h9.2a1.4 1.4 0 0 0 1.4-1.4V5.6a1.4 1.4 0 0 0-1.4-1.4H15"/><rect x="9" y="2.6" width="6" height="3.4" rx="1.1"/></svg>粘贴</button>
+      <button class="btn-action" onclick="clearUrls()"><svg viewBox="0 0 24 24"><path d="M4 7h16M9.6 7V5.6A1.6 1.6 0 0 1 11.2 4h1.6a1.6 1.6 0 0 1 1.6 1.6V7"/><path d="M6.6 7l.85 12.1A1.5 1.5 0 0 0 8.95 20.4h6.1a1.5 1.5 0 0 0 1.5-1.3L17.4 7"/></svg>清空</button>
+      <button class="btn-action" onclick="organizeUrls()"><svg viewBox="0 0 24 24"><path d="M8 4.5v15M8 19.5l-2.6-2.6M8 19.5l2.6-2.6"/><path d="M16 19.5v-15M16 4.5l-2.6 2.6M16 4.5l2.6 2.6"/></svg>整理</button>
+      <button class="btn-action" onclick="calculateTotal()"><svg viewBox="0 0 24 24"><rect x="5.2" y="3.4" width="13.6" height="17.2" rx="2.2"/><path d="M8.6 8h6.8"/><path d="M9 12.2h.01M12 12.2h.01M15 12.2h.01M9 16.2h.01M12 16.2h.01M15 16.2h.01"/></svg>合计</button>
+    </div>
+  </div>
+
+  <div class="card card-fold" id="optCard">
+    <button class="card-title fold-head" id="optToggle" type="button" aria-expanded="false" aria-controls="optBody">
+      <span class="dot"></span>下载选项
+      <svg class="fold-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.4 12 15.4 18 9.4"/></svg>
+    </button>
+    <div class="fold-body" id="optBody">
+      <div class="fold-inner">
+        <div class="chk-group">
+          <label class="chk-item active"><input type="checkbox" id="dlPdf" checked><span class="box"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></span>PDF</label>
+          <label class="chk-item active"><input type="checkbox" id="dlXml" checked><span class="box"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></span>XML</label>
+          <label class="chk-item active"><input type="checkbox" id="dlOfd" checked><span class="box"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></span>OFD</label>
+          <label class="chk-item"><input type="checkbox" id="dlJpg"><span class="box"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></span>图片</label>
+        </div>
+        <label class="chk-item buyer-chk active" style="display:flex"><input type="checkbox" id="byBuyer" checked><span class="box"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></span>按购买方分文件夹</label>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="dot"></span>运行日志
+      <span style="margin-left:auto;display:flex;gap:8px">
+        <button class="btn-mini" id="btnRetry" type="button" onclick="retryFailed()" style="display:none">重试失败</button>
+        <button class="btn-mini danger" id="btnCancel" type="button" onclick="cancelProcess()" style="display:none">取消</button>
+      </span>
+    </div>
+    <div class="log-box" id="logBox"></div>
+    <div class="buyer-summary" id="buyerSummary"></div>
+  </div>
+</div>
+
+<nav class="bottom-bar">
+  <button class="btn btn-primary" id="btnStart" onclick="startProcess()"><svg viewBox="0 0 24 24"><rect x="3.6" y="4.4" width="16.8" height="15.2" rx="4.2"/><path d="M10.4 9.2 14.8 12l-4.4 2.8V9.2z"/></svg>开始处理</button>
+  <button class="btn btn-success" id="btnPack" onclick="packAndDownload()" disabled><svg viewBox="0 0 24 24"><path d="M12 3.8v9.4M12 13.2l-3.1-3.1M12 13.2l3.1-3.1"/><path d="M4.8 15.2v2.6a2.2 2.2 0 0 0 2.2 2.2h10a2.2 2.2 0 0 0 2.2-2.2v-2.6"/></svg>打包下载</button>
+</nav>
+
+<script>
+  // 平台网关要求子请求带 sharecode，否则 403
+  // 三档材质降级链：无原生模糊能力（老 WebView / 低端机）直接落 C 档 similar
+  if (!(window.CSS && (CSS.supports('backdrop-filter','blur(1px)') || CSS.supports('-webkit-backdrop-filter','blur(1px)')))) {
+    document.documentElement.classList.add('no-glass');
+  }
+  const BUILD = '{{ build }}';  // 页面版本号：运行日志首行可见，便于确认是否已更新到最新
+  const BASE = '{{ base }}';
+  const SC = p => BASE + p + (window.__SCQS__ || '');
+  // 静态资源统一带版本号：/static/* 的响应头是「一年 + immutable」，Service Worker
+  // 也是缓存优先。不带版本号时，前端改完老用户永远拿不到新文件（pdf.js 升级尤其致命）。
+  const SV = p => SC(p) + (window.__SCQS__ ? '&' : '?') + 'v=' + encodeURIComponent(BUILD);
+  // —— 重库懒加载：pdf.js(320KB) / JSZip(95KB) 只在真正处理时才用得上。
+  // 放进 <head> 同步加载会拖慢桌面启动 400~700ms（弱网更久），改为首屏之后空闲再拉，
+  // 点「开始处理 / 打包下载」时 await 兜底，未就绪也能等它加载完再跑。
+  const loadScript = src => new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = src; s.async = true;
+    s.onload = () => ok(); s.onerror = () => no(new Error('加载失败 ' + src));
+    document.head.appendChild(s);
+  });
+  let _pdfP = null, _zipP = null;
+  const ensurePdf = () => _pdfP || (_pdfP = (window.pdfjsLib
+      ? Promise.resolve()
+      : loadScript(SV('/static/pdf.min.js'))
+    ).then(() => {
+      if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = SV('/static/pdf.worker.min.js');
+    }).catch(e => { _pdfP = null; throw e; }));   // 加载失败不缓存失败的 Promise，下次重试还能再拉
+  const ensureZip = () => _zipP || (_zipP = (window.JSZip ? Promise.resolve() : loadScript(SV('/static/jszip.min.js'))
+    .catch(e => { _zipP = null; throw e; })));   // 加载失败不缓存失败的 Promise，下次重试还能再拉
+  // 首屏 load 完成后再预热，避免和 HTML/CSS 抢带宽
+  window.addEventListener('load', () => setTimeout(() => {
+    ensurePdf().catch(() => {}); ensureZip().catch(() => {});
+  }, 700));
+  // 活跃打点：点按钮那一刻也刷新「最近使用时间」。服务端 before_request 已兜底，
+  // 页面被关 / sendBeacon 失败都不影响「有没有在用」的判断。
+  const ping = () => { try { if (navigator.sendBeacon) navigator.sendBeacon(SC('/api/ping'), ''); } catch(e) {} };
+
+  // —— 账号菜单 ——
+  window.toggleUserMenu = function (e) {
+    if (e) e.stopPropagation();
+    document.getElementById('userMenu').classList.toggle('show');
+  };
+  window.doLogout = async function () {
+    try {
+      try { if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('logout'); } catch (e) {}
+      await fetch(SC('/api/auth/logout'), { method: 'POST' });
+    } catch (err) {}
+    location.href = BASE + '/login' + (window.__SCQS__ || '');
+  };
+  document.addEventListener('click', function (e) {
+    const m = document.getElementById('userMenu');
+    if (m && !m.contains(e.target) && e.target.id !== 'avatar') m.classList.remove('show');
+  });
+
+  // 会话失效（被删除/停用）时统一回登录页，避免页面静默失败
+  (function () {
+    const _f = window.fetch;
+    window.fetch = function (u, o) {
+      return _f(u, o).then(function (r) {
+        if (r.status === 401 && String(u).indexOf('/api/auth/') === -1) {
+          location.href = BASE + '/login' + (window.__SCQS__ || '');
+        }
+        return r;
+      });
+    };
+  })();
+(function(){
+  const $ = id => document.getElementById(id);
+  const urlList = $('urlList'), logBox = $('logBox'), fill = $('progressFill');
+  const btnStart = $('btnStart'), btnPack = $('btnPack'), btnCopy = $('btnCopy');
+  let token = null, isRunning = false, startTime = null, timerId = null;
+  let currentJob = null, userCancelled = false, lastFailedUrls = [];
+  let dlFiles = [], buyerStats = new Map(), amountCache = {}, buyerCache = {}, taxCache = {}, totalAmt = 0;
+  // 抬头比对：按「抬头 + 税号」逐组记录张数。同名不同税号必须分开，
+  // 不能像 buyerStats 那样只按抬头名合并，否则「抬头对税号错」会被吞掉。
+  let titleGroups = new Map();
+  const addTitlePair = (name, taxId, amount) => {
+    if (!name || name === '未识别购买方') return;
+    const n = String(name), t = String(taxId || '');
+    const key = n + '\u0000' + t;
+    if (!titleGroups.has(key)) titleGroups.set(key, { name: n, tax_id: t, count: 0, amount: 0 });
+    const g = titleGroups.get(key); g.count++; g.amount += (Number(amount) || 0);
+  };
+
+  // ============ 通用：链接提取 / 格式 ============
+  // 只针对中石油昆仑：以 i.kunlunjyk.com 开头、到第一个 .zip 结尾算一条有效链接，
+  // 思路沿用早期版整理函数：每个 .zip 后自动补换行。
+  const KUNLUN_ONE = /https?:\/\/i\.kunlunjyk\.com\/[^\s"'<>]*?\.zip/gi;
+  // 通用兜底：部分手机从 App 复制文本时换行会丢失，多条链接首尾粘成一串
+  // （...pdfhttps://...）。在「普通字符后紧跟 https://」处补换行；
+  // 行首/空白/URL 参数(= & ? % / 引号 括号)后的 http 不切，避免误伤嵌套 URL。
+  const splitGlued = text => {
+    let s = String(text).replace(KUNLUN_ONE, m => '\n' + m + '\n');
+    s = s.replace(/https?:\/\//gi, (m, off, full) => {
+      const c = off > 0 ? full.charAt(off - 1) : '';
+      if (!c || /\s/.test(c) || '?=&%/\'"()[]'.indexOf(c) >= 0) return m;
+      return '\n' + m;
+    });
+    return s;
+  };
+
+  const extractUrls = text => {
+    const re = /https?:\/\/[^\s"'<>]+/gi;
+    const seen = new Set(), out = [];
+    for (const line of splitGlued(text).split(/\r?\n/)) {
+      const t = line.trim(); if (!t) continue;
+      let m;
+      while ((m = re.exec(t))) {
+        const u = m[0].replace(/[.,;:!?、，。；：！？）】)\]]*$/, '').trim();
+        if (u.length >= 10 && !seen.has(u)) { seen.add(u); out.push(u); }
+      }
+    }
+    return out;
+  };
+  const getRawUrls = () => extractUrls(urlList.value);
+  const getFormats = () => {
+    const f = [];
+    if ($('dlPdf').checked) f.push('pdf');
+    if ($('dlXml').checked) f.push('xml');
+    if ($('dlOfd').checked) f.push('ofd');
+    if ($('dlJpg').checked) f.push('jpg');
+    return f;
+  };
+  const isKunlun = u => /i\.kunlunjyk\.com/i.test(u);
+
+  const log = (msg, cls='info') => {
+    const d = document.createElement('div');
+    d.className = 'log-ln log-'+cls; d.textContent = msg;
+    logBox.appendChild(d); logBox.scrollTop = logBox.scrollHeight;
+    while (logBox.children.length > 400) logBox.removeChild(logBox.firstChild);
+  };
+  // 并发执行：最多 limit 个同时跑，结果按原顺序返回（用于批量取发票信息，串行太慢）
+  const poolMap = async (items, limit, fn) => {
+    const out = new Array(items.length);
+    let next = 0;
+    const worker = async () => {
+      while (true) {
+        const i = next++;
+        if (i >= items.length) return;
+        out[i] = await fn(items[i], i);
+      }
+    };
+    const n = Math.max(1, Math.min(limit, items.length));
+    await Promise.all(Array.from({ length: n }, worker));
+    return out;
+  };
+  const updateLinkCount = () => {
+    $('linkCount').textContent = getRawUrls().length + ' 条链接';
+  };
+  const updateStat = (s) => {
+    if (!s) { updateLinkCount(); return; }
+    const n = v => (v == null || isNaN(v)) ? 0 : Number(v);
+    $('statTotal').textContent = n(s.total);
+    $('statOk').textContent = n(s.ok);
+    $('statFail').textContent = n(s.fail);
+    $('statAmount').textContent = '¥' + n(s.amount).toFixed(2);
+    fill.style.width = (n(s.total) ? Math.round((n(s.ok)+n(s.fail))/n(s.total)*100) : 0) + '%';
+    updateLinkCount();
+  };
+  const tickTimer = () => { if (startTime) $('statTime').textContent = ((Date.now()-startTime)/1000).toFixed(1) + 's'; };
+  const startTimer = () => { startTime = Date.now(); timerId = setInterval(tickTimer, 100); };
+  const stopTimer = () => { clearInterval(timerId); timerId = null; tickTimer(); };
+  // 顶栏：静止保持通透（液态感），一滚动就转实，保证标题永远清晰
+  let lastScrolled = false;
+  const syncHeader = () => {
+    const on = window.scrollY > 8;
+    if (on !== lastScrolled) { lastScrolled = on; document.querySelector('.header')?.classList.toggle('scrolled', on); }
+  };
+  window.addEventListener('scroll', syncHeader, { passive: true });
+  syncHeader();
+
+  const setRunning = r => {
+    isRunning = r; btnStart.disabled = r; btnPack.disabled = !(token || dlFiles.length) || r;
+    const bc = $('btnCancel');
+    if (bc) {
+      bc.style.display = r ? 'inline-block' : 'none';   // 纯前端（昆仑）也能取消
+      if (!r) { bc.textContent = '取消'; bc.disabled = false; }
+    }
+    // 关键态（处理中/打包/结果）：整页降通透度、提对比，减少动态干扰
+    document.body.classList.toggle('is-busy', !!r);
+  };
+
+  ['dlPdf','dlXml','dlOfd','dlJpg','byBuyer'].forEach(id => {
+    const cb = $(id);
+    cb.addEventListener('change', () => cb.parentElement.classList.toggle('active', cb.checked));
+  });
+
+  // 下载选项默认收纳，点标题行展开 / 收起（标题行整行都是热区，不只有箭头能点）
+  const optCard = $('optCard'), optHead = $('optToggle');
+  if (optCard && optHead) {
+    optHead.addEventListener('click', () => {
+      const open = optCard.classList.toggle('fold-open');
+      optHead.setAttribute('aria-expanded', open ? 'true' : 'false');
+      // 展开后把卡片带进视野，避免在页面底部时展开内容跑到屏幕外
+      if (open) setTimeout(() => { try { optCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {} }, 380);
+    });
+  }
+
+  // 示例提示层显隐：有内容就隐藏，全靠 JS 控制，不依赖各手机对 placeholder 的实现
+  const urlPh = $('urlPh');
+  const syncPh = () => { if (urlPh) urlPh.style.display = urlList.value ? 'none' : ''; };
+
+  // 输入/粘贴时实时更新「N 条链接」，不用等点按钮
+  if (urlList) {
+    urlList.addEventListener('input', () => { updateLinkCount(); syncPh(); });
+    urlList.addEventListener('paste', () => setTimeout(() => { updateLinkCount(); syncPh(); }, 0));
+    urlList.addEventListener('change', () => { updateLinkCount(); syncPh(); });
+    urlList.addEventListener('keyup', syncPh);
+  }
+
+  window.pasteFromClipboard = async () => {
+    try { urlList.value = await navigator.clipboard.readText(); syncPh(); updateStat(); log('粘贴完成', 'info'); }
+    catch(e) { log('请手动粘贴（浏览器限制了剪贴板权限）', 'err'); }
+  };
+  window.clearUrls = () => { urlList.value=''; syncPh(); resetAll(); };
+  window.organizeUrls = () => {
+    const raw = String(urlList.value || '');
+    const glued = /[^\s?=&%\/'"()](?=https?:\/\/)/i.test(raw) || /\.zip(?=[^\s])/i.test(raw);
+    const u = getRawUrls();
+    urlList.value = u.join('\n');
+    syncPh();
+    updateStat();
+    log('整理完成：' + u.length + ' 条有效链接' + (glued ? '（已自动分行）' : ''), 'ok');
+  };
+
+  const resetAll = () => {
+    dlFiles=[]; token=null; amountCache={}; buyerCache={}; taxCache={}; buyerStats.clear(); titleGroups.clear();
+    logBox.innerHTML=''; $('buyerSummary').innerHTML=''; $('statTime').textContent='--';
+    updateStat({total:0,ok:0,fail:0,amount:0}); btnPack.disabled=true;
+  };
+
+  // ============ 原版：中石油昆仑「纯网页直连」前端逻辑 ============
+  const convertToZipUrl = url => {
+    let r = String(url || '').trim().replace(/\/+$/, '');   // 尾部多一个 / 会 404
+    // 从聊天软件复制时参数里的「?」常被吃掉：i.kunlunjyk.com/file=xxx.zip
+    r = r.replace(/^(https?:\/\/i\.kunlunjyk\.com)\/file=([^?#]+\.zip)$/i, '$1/?file=$2');
+    if (/\/p\//i.test(r) && !/\/zip\//i.test(r)) r = r.replace(/\/p\//i, '/zip/');
+    const m = r.match(/[?&]file=([^&?#]+\.zip)/i);
+    if (m) { const base = r.replace(/[?&]file=[^&?#]*/i, ''); r = base.replace(/\/$/,'') + '/zip/' + m[1]; }
+    return r;
+  };
+  const parseXML = t => { const d = new DOMParser().parseFromString(t,'application/xml'); return d.querySelector('parsererror')?null:d; };
+  const lname = el => (el.localName || el.tagName || '').toLowerCase();
+  const extractAmount = doc => {
+    if (!doc) return null;
+    // 先锁定「发票级」价税合计（BasicInformation 里那个），它是最终应付金额；
+    // 明细行里的 TotaltaxIncludedAmount 是折扣前的小计，直接取会拿到 310 而不是 288.30。
+    const basic = doc.getElementsByTagName('BasicInformation')[0];
+    const num = el => {
+      const v = parseFloat(String(el.textContent || '').replace(/[^\d.-]/g, ''));
+      return isNaN(v) ? null : v;             // 红字（负数）发票也要能取出来
+    };
+    if (basic) {
+      for (const el of basic.getElementsByTagName('*')) {
+        const tag = lname(el);
+        if (tag === 'totaltax-includedamount' || tag === 'totaltaxincludedamount' ||
+            tag === 'jshj' || tag === 'sumamount') {
+          const v = num(el); if (v != null) return v;
+        }
+      }
+    }
+    for (const el of doc.getElementsByTagName('*')) {
+      const tag = lname(el);
+      if (['jshj','jshjxx','totaltax-includedamount','sumamount'].includes(tag)) {
+        const v = num(el); if (v != null) return v;
+      }
+    }
+    // 没有发票级合计：把明细行金额加总（折扣行本身为负，加起来正好抵掉）
+    let sum = null;
+    for (const el of doc.getElementsByTagName('*')) {
+      if (lname(el) === 'totaltaxincludedamount') {
+        const v = num(el);
+        if (v != null) sum = (sum == null ? 0 : sum) + v;
+      }
+    }
+    return sum;
+  };
+  const extractBuyer = doc => {
+    if (!doc) return null;
+    const all = doc.getElementsByTagName('*');
+    const exact = ['gmfmc','buyername','gfmc','purchasername','invpurchasername','gmf_mc'];
+    for (const el of all) { const tag = lname(el); if (exact.includes(tag)) { const n = el.textContent.trim(); if (n && n.length>2 && n.length<100) return n; } }
+    for (const el of all) { const tag = lname(el); if (/(gmf|buyer|purchaser|payer)/.test(tag) && /(name|mc|title)/.test(tag)) { const n = el.textContent.trim(); if (n && n.length>2 && n.length<100) return n; } }
+    return null;
+  };
+  const extractTaxId = doc => {
+    if (!doc) return null;
+    const all = doc.getElementsByTagName('*');
+    const exact = ['gmfsh','buyertaxid','gfsh','purchasertaxid','invpurchasertaxid','gmf_sh'];
+    for (const el of all) { const tag = lname(el); if (exact.includes(tag)) { const n = el.textContent.trim().toUpperCase(); if (n && /^[A-Z0-9]{15,20}$/.test(n)) return n; } }
+    for (const el of all) { const tag = lname(el); if (/(gmf|buyer|purchaser|payer)/.test(tag) && /(sh|taxid|taxno|id)/.test(tag)) { const n = el.textContent.trim().toUpperCase(); if (n && /^[A-Z0-9]{15,20}$/.test(n)) return n; } }
+    return null;
+  };
+  const extractDate = doc => {
+    if (!doc) return '';
+    const want = ['issuetime','requesttime','invoicedate','kprq','issuedate'];
+    for (const el of doc.getElementsByTagName('*')) {
+      if (want.includes(lname(el))) { const v = el.textContent.trim(); if (v) return v; }
+    }
+    return '';
+  };
+  const extractSeller = doc => {
+    if (!doc) return '';
+    const want = ['sellername','xsfmc','xfmc','salename'];
+    for (const el of doc.getElementsByTagName('*')) {
+      if (want.includes(lname(el))) { const v = el.textContent.trim(); if (v && v.length < 120) return v; }
+    }
+    for (const el of doc.getElementsByTagName('*')) {
+      const tag = lname(el);
+      if (/(xsf|seller|sale)/.test(tag) && /(name|mc|title)/.test(tag)) {
+        const v = el.textContent.trim(); if (v && v.length < 120) return v;
+      }
+    }
+    return '';
+  };
+  const dateFromText = t => {
+    const m = String(t || '').match(/<(?:IssueTime|RequestTime|invoiceDate|kprq)[^>]*>([^<]{4,30})</i);
+    return m ? m[1].trim() : '';
+  };
+  const sellerFromText = t => {
+    const m = String(t || '').match(/<(?:SellerName|XsfMc|xfmc|saleName)[^>]*>([^<]{2,120})</i);
+    return m ? m[1].trim() : '';
+  };
+  // 发票号码：数电票 XML 里的 InvoiceNumber / EIid，各地写法不一
+  const extractInvoiceNo = doc => {
+    if (!doc) return '';
+    const want = ['invoicenumber','eiid','fphm','invoiceno','invoice_number'];
+    for (const el of doc.getElementsByTagName('*')) {
+      if (want.includes(lname(el))) { const v = el.textContent.trim(); if (v && v.length >= 6) return v; }
+    }
+    return '';
+  };
+  const invoiceNoFromText = t => {
+    const m = String(t || '').match(/<(?:InvoiceNumber|EIid|fphm|InvoiceNo)[^>]*>([^<]{6,40})</i);
+    return m ? m[1].trim() : '';
+  };
+  // 销售方税号：SellerIdNum / XsfNsrsbh / xfnsrsbh / sellertaxnum …
+  const extractSellerTaxId = doc => {
+    if (!doc) return '';
+    const exact = ['selleridnum','xsfnsrsbh','xfnsrsbh','sellertaxnum','xsfsh','sellertaxid'];
+    for (const el of doc.getElementsByTagName('*')) {
+      if (exact.includes(lname(el))) { const n = el.textContent.trim().toUpperCase(); if (/^[A-Z0-9]{15,20}$/.test(n)) return n; }
+    }
+    for (const el of doc.getElementsByTagName('*')) {
+      const tag = lname(el);
+      if (/(xsf|seller|sale)/.test(tag) && /(sh|taxid|taxno|nsrsbh)/.test(tag)) {
+        const n = el.textContent.trim().toUpperCase(); if (/^[A-Z0-9]{15,20}$/.test(n)) return n;
+      }
+    }
+    return '';
+  };
+  const sellerTaxFromText = t => {
+    const m = String(t || '').match(/<(?:SellerIdNum|XsfNsrsbh|xfnsrsbh|sellertaxnum|XsfSh)[^>]*>([A-Za-z0-9]{15,20})</i);
+    return m ? m[1].toUpperCase() : '';
+  };
+  // 明细表里的金额/日期：能取到就写，取不到留白（不留 0、不留乱码）
+  const amtCell = v => (v == null || !isFinite(v)) ? '' : String(Number(Number(v).toFixed(2)));
+  // 兜底占位（未识别购买方）在明细表里留白，不留提示语
+  const blankBuyer = v => (v && v !== '未识别购买方') ? v : '';
+  const cnDate = v => {
+    const m = String(v || '').match(/(\d{4})\D{0,3}(\d{1,2})\D{0,3}(\d{1,2})/);
+    if (!m) return '';
+    const mo = +m[2], d = +m[3];
+    return (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) ? m[1] + '年' + mo + '月' + d + '日' : '';
+  };
+  // 日期统一成 YYYY-MM-DD；识别不了原样保留
+  const normDate = v => {
+    const m = String(v || '').match(/(\d{4})\D{0,3}(\d{1,2})\D{0,3}(\d{1,2})/);
+    if (m) {
+      const mo = +m[2], d = +m[3];
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31)
+        return m[1] + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    }
+    return String(v || '');
+  };
+  const csvCell = v => {
+    const s = (v == null) ? '' : String(v);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  // ===== 发票明细表（.xlsx）=====
+  // 序号 / 金额 / 开票日期 / 发票号码 / 购买方名称 / 购买方税号 / 销售方名称 / 销售方税号
+  // 序号列用单元格格式 00：显示 01、02 … 19，底层是数字，全列统一、可排序；
+  // 列宽按内容自适应（中文按 2 个字宽算），打开即完整可见；
+  // 发票号码、税号按文本写入，不会被转成科学计数法；提取不到的留白。
+  const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  const dispW = s => { let w = 0; for (const ch of String(s)) w += (ch.codePointAt(0) > 0x2E7F ? 2 : 1); return w; };
+  const colLetter = i => String.fromCharCode(65 + i);
+
+  const buildDetailRows = files => {
+    const headers = ['序号', '金额', '开票日期', '发票号码', '购买方名称',
+                     '购买方税号', '销售方名称', '销售方税号'];
+    const body = [];
+    let sum = 0;
+    files.forEach((item, idx) => {
+      const v = (item.amount != null && isFinite(item.amount)) ? Number(item.amount) : null;
+      if (v != null) sum += v;
+      body.push([idx + 1, v, cnDate(item.date), item.invoiceNo || '',
+                 blankBuyer(item.buyer), item.taxId || '', item.seller || '', item.sellerTaxId || '']);
+    });
+    body.push(['合计', Math.round(sum * 100) / 100, '', '', '', '', '', '']);
+    return { headers, body };
+  };
+  window.__detailRows = buildDetailRows;   // 自检用
+
+  const buildDetailXlsx = async (files, sheetName) => {
+    await ensureZip();
+    const d = buildDetailRows(files);
+    const headers = d.headers, body = d.body, ncol = headers.length;
+    // 列宽：表头与各单元格取最大显示宽度，+2.4 留白，限制在 5~60
+    const widths = headers.map(h => dispW(h));
+    body.forEach(r => r.forEach((v, i) => {
+      if (v == null || v === '') return;
+      let t = v;
+      if (i === 0 && typeof v === 'number') t = String(v).padStart(2, '0');
+      else if (i === 1 && typeof v === 'number') t = (r[0] === '合计') ? v.toFixed(2) : String(v);
+      widths[i] = Math.max(widths[i], dispW(t));
+    }));
+    const wpx = widths.map(w => Math.round(Math.min(60, Math.max(5, w + 3)) * 10) / 10);
+
+    const cStr = (ref, st, v) => '<c r="' + ref + '" s="' + st + '" t="inlineStr"><is><t xml:space="preserve">'
+      + xmlEsc(v) + '</t></is></c>';
+    const cNum = (ref, st, v) => '<c r="' + ref + '" s="' + st + '"><v>' + v + '</v></c>';
+
+    const rowsXml = [];
+    // V1 写署名并整列隐藏（hidden=1）：表格里看不到，取消隐藏才看得到出处
+    rowsXml.push('<row r="1" ht="20" customHeight="1">'
+      + headers.map((h, i) => cStr(colLetter(i) + '1', 1, h)).join('')
+      + cStr('V1', 0, 'JiangFeng08A') + '</row>');
+    body.forEach((r, ri) => {
+      const n = ri + 2, total = (r[0] === '合计'), cells = [];
+      cells.push(total ? cStr('A' + n, 3, '合计') : cNum('A' + n, 2, r[0]));
+      if (r[1] != null && r[1] !== '') cells.push(cNum('B' + n, total ? 4 : 0, r[1]));
+      for (let i = 2; i < ncol; i++) if (r[i]) cells.push(cStr(colLetter(i) + n, 0, r[i]));
+      rowsXml.push('<row r="' + n + '">' + cells.join('') + '</row>');
+    });
+
+    const xmlHead = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const sheet = xmlHead
+      + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+      + '<dimension ref="A1:V' + (body.length + 1) + '"/>'
+      + '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
+      + '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+      + '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16.5"/>'
+      + '<cols>' + wpx.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('')
+      + '<col min="22" max="22" width="9" hidden="1" customWidth="1"/>' + '</cols>'
+      + '<sheetData>' + rowsXml.join('') + '</sheetData>'
+      + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
+      + '</worksheet>';
+    const styles = xmlHead
+      + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+      + '<numFmts count="2"><numFmt numFmtId="164" formatCode="00"/><numFmt numFmtId="165" formatCode="0.00"/></numFmts>'
+      + '<fonts count="2"><font><sz val="11"/><name val="宋体"/></font>'
+      + '<font><b/><sz val="11"/><name val="宋体"/></font></fonts>'
+      + '<fills count="3"><fill><patternFill patternType="none"/></fill>'
+      + '<fill><patternFill patternType="gray125"/></fill>'
+      + '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill></fills>'
+      + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+      + '<border><left style="thin"><color rgb="FFBFBFBF"/></left><right style="thin"><color rgb="FFBFBFBF"/></right>'
+      + '<top style="thin"><color rgb="FFBFBFBF"/></top><bottom style="thin"><color rgb="FFBFBFBF"/></bottom><diagonal/></border></borders>'
+      + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+      + '<cellXfs count="5">'
+      + '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+      + '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+      + '<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+      + '<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+      + '<xf numFmtId="165" fontId="1" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+      + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+    const name = String(sheetName || '明细表').replace(/[\[\]\*\?\/\\:]/g, '').slice(0, 31) || '明细表';
+    const ct = xmlHead
+      + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/>'
+      + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+      + '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+      + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+      + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+      + '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+      + '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/></Types>';
+    const rels = xmlHead
+      + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+      + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+      + '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
+      + '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/></Relationships>';
+    const wb = xmlHead
+      + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+      + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+      + '<workbookPr/><sheets><sheet name="' + xmlEsc(name) + '" sheetId="1" r:id="rId1"/></sheets></workbook>';
+    const wbRels = xmlHead
+      + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+
+    // ---- 文档属性：作者 江枫 / 版本号 JiangFeng08A（Excel「文件-信息-属性」、WPS「文档属性」可见） ----
+    const nowIso = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+    const core = xmlHead
+      + '<cp:coreProperties'
+      + ' xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+      + ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/"'
+      + ' xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+      + '<dc:title>' + xmlEsc(name) + '</dc:title>'
+      + '<dc:subject>发票明细表</dc:subject>'
+      + '<dc:creator>江枫</dc:creator>'
+      + '<cp:lastModifiedBy>江枫</cp:lastModifiedBy>'
+      + '<cp:version>JiangFeng08A</cp:version>'
+      + '<cp:keywords>JiangFeng08A</cp:keywords>'
+      + '<dcterms:created xsi:type="dcterms:W3CDTF">' + nowIso + '</dcterms:created>'
+      + '<dcterms:modified xsi:type="dcterms:W3CDTF">' + nowIso + '</dcterms:modified>'
+      + '</cp:coreProperties>';
+    const app = xmlHead
+      + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"'
+      + ' xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+      + '<Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop>'
+      + '<Company>江枫</Company><AppVersion>16.0300</AppVersion></Properties>';
+    const custom = xmlHead
+      + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"'
+      + ' xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+      + '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="作者"><vt:lpwstr>江枫</vt:lpwstr></property>'
+      + '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="3" name="版本号"><vt:lpwstr>JiangFeng08A</vt:lpwstr></property>'
+      + '</Properties>';
+
+    const book = new JSZip();
+    book.file('[Content_Types].xml', ct);
+    book.file('docProps/core.xml', core);
+    book.file('docProps/app.xml', app);
+    book.file('docProps/custom.xml', custom);
+    book.file('_rels/.rels', rels);
+    book.file('xl/workbook.xml', wb);
+    book.file('xl/_rels/workbook.xml.rels', wbRels);
+    book.file('xl/styles.xml', styles);
+    book.file('xl/worksheets/sheet1.xml', sheet);
+    return await book.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+  };
+  window.__buildDetailXlsx = buildDetailXlsx;   // 自检用：控制台可导出明细表核对
+  const fetchAmount = async (rawUrl) => {
+    for (let a = 1; a <= 3; a++) {
+      try {
+        const r = await fetch(convertToZipUrl(rawUrl), { mode:'cors' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const b = await r.blob();
+        const z = await JSZip.loadAsync(b);
+        const xs = Object.keys(z.files).filter(f => !z.files[f].dir && f.toLowerCase().endsWith('.xml'));
+        if (xs.length) { const doc = parseXML(await z.files[xs[0]].async('text')); const amt = extractAmount(doc); if (amt != null) return amt; }
+        return 0;
+      } catch(e) { if (a < 3) {} else return 0; }
+    }
+    return 0;
+  };
+  // 昆仑：一次取回 金额 + 购买方 + 税号（供合计统计公司名称使用）
+  // 纯文本兜底：某些浏览器/票种的 XML DOM 解析拿不到购买方，直接从原始 XML 里正则取
+  const buyerFromText = t => {
+    if (!t) return null;
+    const pats = [
+      /<BuyerName[^>]*>([^<]{2,80})<\/BuyerName>/i,
+      /<GmfMc[^>]*>([^<]{2,80})<\/GmfMc>/i,
+      /<gmfmc[^>]*>([^<]{2,80})<\/gmfmc>/i,
+      /<购买方名称[^>]*>([^<]{2,80})<\/购买方名称>/,
+      /<BuyerInformation[\s\S]{0,600}?<Name[^>]*>([^<]{2,80})<\/Name>/i
+    ];
+    for (const p of pats) { const m = t.match(p); if (m) { const v = (m[1] || '').trim(); if (v) return v; } }
+    return null;
+  };
+  const taxIdFromText = t => {
+    if (!t) return null;
+    const m = t.match(/<BuyerIdNum[^>]*>([A-Za-z0-9]{15,20})<\/BuyerIdNum>/i)
+           || t.match(/<BuyerTaxID[^>]*>([A-Za-z0-9]{15,20})<\/BuyerTaxID>/i);
+    return m ? m[1].trim().toUpperCase() : null;
+  };
+  // 下载一个 zip 包：带超时 + 退避重试 + 完整性校验。
+  // 昆仑的 CDN 时不时把连接掐在半路（半截包 / 连接中断），以前 3 次重试之间没有间隔、
+  // 也没有超时，碰上掐线要么整批卡死（fetch 一直不返回），要么直接判失败。
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const fetchZipBlob = async (url, tries) => {
+    const n = tries || 4;
+    let lastErr = null;
+    for (let a = 0; a < n; a++) {
+      const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), 30000) : null;
+      try {
+        const resp = await fetch(url, { mode:'cors', cache:'no-cache', signal: ctl ? ctl.signal : undefined });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const len = Number(resp.headers.get('content-length') || 0);
+        const blob = await resp.blob();
+        if (len && blob.size && blob.size !== len) throw new Error('下载不完整');
+        return blob;
+      } catch (e) {
+        lastErr = e;
+        if (a < n - 1) await sleep(350 * Math.pow(2, a) + Math.random() * 250);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    throw lastErr || new Error('下载失败');
+  };
+  // 合计/复制取金额接口：后台任务 + 轮询。以前是同步请求，几十上百条要一两分钟，
+  // 会被网关响应超时掐断、回一张 HTML 错误页（前端报 Unexpected token '<'）。
+  // 现在 POST 立即拿到 job id，再轮询 /api/amount/status/<job> 取结果；
+  // 返回结构与原来完全一致（{amounts,buyers,tax_ids}），调用方与日志文案/顺序都不变。
+  const fetchAmountRetry = async (urlsText) => {
+    const submit = async () => {
+      const r = await fetch(SC('/api/amount'), {
+        method: 'POST',
+        headers: {'Content-Type':'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({urls: urlsText})
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      if (!j || typeof j !== 'object') throw new Error('响应异常');
+      return j;
+    };
+    // 提交本身毫秒级，但仍保留一次重试兜网络抖动
+    let first = null, lastErr = null;
+    for (let a = 0; a < 2; a++) {
+      try { first = await submit(); break; }
+      catch (e) { lastErr = e; if (a === 0) await sleep(400 + Math.random() * 300); }
+    }
+    if (!first) throw lastErr || new Error('金额接口请求失败');
+    // 空链接时后端直接回结果；带 job 的则轮询取回
+    if (first.amounts) return first;
+    const job = first.job;
+    if (!job) throw new Error('响应异常');
+    const t0 = Date.now();
+    // 与「开始处理」同一口径：按条数估算预算，避免大批量被固定的 15 分钟提前掐断
+    const _n = (String(urlsText).match(/https?:\/\//g) || []).length;
+    const budget = Math.max(15 * 60 * 1000, _n * 3000 + 120000);
+    while (true) {
+      await sleep(1200);
+      let st = null;
+      try {
+        const rs = await fetch(SC('/api/amount/status/' + encodeURIComponent(job)));
+        if (rs.ok) st = await rs.json();
+        else if (rs.status === 404) throw new Error('任务不存在或已过期');
+      } catch (e) {
+        if (e && /任务不存在/.test(e.message || '')) throw e;
+        st = null;   // 单次轮询抖动不算失败，继续等
+      }
+      if (st) {
+        if (st.state === 'done') {
+          if (!st.amounts) throw new Error('响应异常');
+          return { amounts: st.amounts, buyers: st.buyers || {}, tax_ids: st.tax_ids || {} };
+        }
+        if (st.state === 'error') throw new Error(st.error || '金额提取失败');
+      }
+      if (Date.now() - t0 > budget) throw new Error('金额提取超时');
+    }
+  };
+  const fetchInfo = async (rawUrl) => {
+    await ensureZip();                       // 首次点击时 JSZip 可能还没加载完
+    try {
+      const b = await fetchZipBlob(convertToZipUrl(rawUrl), 4);
+      const z = await JSZip.loadAsync(b);
+      const xs = Object.keys(z.files).filter(f => !z.files[f].dir && f.toLowerCase().endsWith('.xml'));
+      if (!xs.length) return { amount: 0, buyer: null, taxId: null };
+      const xmlText = await z.files[xs[0]].async('text');
+      const doc = parseXML(xmlText);
+      const amt = extractAmount(doc);
+      return {
+        amount: amt != null ? amt : 0,
+        buyer: extractBuyer(doc) || buyerFromText(xmlText),
+        taxId: extractTaxId(doc) || taxIdFromText(xmlText)
+      };
+    } catch(e) { return { amount: 0, buyer: null, taxId: null, error: e.message }; }
+  };
+  // 保存文件：优先系统分享（iOS 可“存储到文件”直接进手机文件夹），桌面端回退为下载
+  const saveFile = async (blob, filename) => {
+    try {
+      if (navigator.canShare && window.File) {
+        const mime = blob.type || (/\.zip$/i.test(filename) ? 'application/zip' : 'application/octet-stream');
+        const file = new File([blob], filename, { type: mime });
+        if (navigator.canShare({ files: [file] })) {
+          // 注意：只传 files，不能带 title/text，否则 iOS 会把文本内容另存成一个「文本」文件
+          await navigator.share({ files: [file] });
+          return true;
+        }
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return true; // 用户取消分享，不算失败
+      // 否则继续走下方的 blob 回退
+    }
+    const u = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = u; a.download = filename; a.style.display = 'none'; document.body.appendChild(a);
+    a.click(); setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(u); }, 30000);
+    return true;
+  };
+
+  // PDF 首页 → JPG：某些来源（如中石油昆仑）压缩包里只有 PDF/XML/OFD，没有官方图片，
+  // 勾选「图片」时用 PDF 首页在浏览器本地渲染成 JPG 补上（纯前端，不经服务器）
+  // PDF 首页 → JPG：按目标宽度 2400px 动态计算缩放（约 300dpi 级别的清晰度），
+  // 避免固定 scale=2 导致图片偏糊；同时对超大页面做尺寸封顶，防止 iOS canvas 内存超限
+  const pdfToJpg = async (pdfBlob, quality = 0.92) => {
+    let lastErr;
+    // 1) 常规路径：worker 脚本先取成 Blob URL 再交给 pdf.js
+    try { return await pdfRender(pdfBlob, quality, false); } catch (e) { lastErr = e; }
+    // 2) 主线程兜底：worker 建不起来时，pdf.js 会退回 fake worker，
+    //    此时要求 window.pdfjsWorker 已经存在（先把 worker 脚本挂上来再试）
+    try { return await pdfRender(pdfBlob, quality, true); } catch (e) { lastErr = e; }
+    // 3) 服务端兜底：浏览器彻底渲染不了（旧内核 / 内存不足 / 脚本被拦），交给服务器转图
+    try { return await pdfToJpgServer(pdfBlob); }
+    catch (e) { throw new Error(lastErr.message + '；服务端转图也失败: ' + e.message); }
+  };
+
+  // worker 脚本先 fetch 成 Blob URL 再用：
+  // 直接 new Worker('/static/pdf.worker.min.js?sharecode=…') 在部分环境（主屏应用冷启动、
+  // 网关对 worker 请求返回登录页 HTML、内核不接受带 query 的 worker）会拿回一段非 JS，
+  // pdf.js 于是退回 fake worker 并报 “window.pdfjsWorker 未定义”。Blob URL 不经过网关。
+  let _pdfWorkerUrl = null;
+  const ensurePdfWorkerUrl = async () => {
+    if (_pdfWorkerUrl) return _pdfWorkerUrl;
+    const r = await fetch(SV('/static/pdf.worker.min.js'), { credentials: 'same-origin' });
+    if (!r.ok) throw new Error('worker HTTP ' + r.status);
+    const code = await r.text();
+    if (code.indexOf('pdfjsWorker') < 0) throw new Error('worker 内容异常');
+    _pdfWorkerUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+    return _pdfWorkerUrl;
+  };
+
+  const pdfRender = async (pdfBlob, quality, onMainThread) => {
+    await ensurePdf();
+    if (!window.pdfjsLib) throw new Error('pdf.js 未加载');
+    if (onMainThread) {
+      if (!window.pdfjsWorker) await loadScript(SV('/static/pdf.worker.min.js'));
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = SV('/static/pdf.worker.min.js');
+    } else {
+      try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = await ensurePdfWorkerUrl(); }
+      catch (e) { window.pdfjsLib.GlobalWorkerOptions.workerSrc = SV('/static/pdf.worker.min.js'); }
+    }
+    const buf = await pdfBlob.arrayBuffer();
+    const doc = await window.pdfjsLib.getDocument({ data: buf }).promise;
+    try {
+      const page = await doc.getPage(1);
+      const base = page.getViewport({ scale: 1 });
+      let scale = 2400 / base.width;
+      scale = Math.max(3, Math.min(scale, 4.6));          // 至少 3x，最多 4.6x
+      const longest = Math.max(base.width, base.height) * scale;
+      if (longest > 4200) scale = scale * 4200 / longest;  // 最长边封顶
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const jb = await new Promise(r => canvas.toBlob(r, 'image/jpeg', quality));
+      if (!jb) throw new Error('canvas 转图片失败');
+      return jb;
+    } finally { try { doc.destroy(); } catch (e) {} }
+  };
+
+  // 服务端转图兜底：前端 pdf.js 彻底不可用时，把 PDF 交给服务器用 PyMuPDF 渲染首页
+  const pdfToJpgServer = async (pdfBlob) => {
+    // 服务端有并发限制（2 路），大批量时可能回 429：等一会儿重试一次，
+    // 不要因为一次排队就把这张票的图片丢掉。
+    let last = null;
+    for (let a = 0; a < 2; a++) {
+      const fd = new FormData();
+      fd.append('pdf', pdfBlob, 'page1.pdf');
+      const r = await fetch(SC('/api/pdf2jpg'), { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (r.ok) {
+        const b = await r.blob();
+        if (b && b.size >= 1024) return b;
+        throw new Error('返回为空');
+      }
+      last = new Error('HTTP ' + r.status);
+      if (r.status !== 429 && r.status < 500) break;   // 4xx 重试也没用
+      await sleep(800 + a * 700);
+    }
+    throw last || new Error('转图失败');
+  };
+
+  const unpackZip = async (blob) => {
+    const zip = await JSZip.loadAsync(blob);
+    const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
+    const result = { files:{}, xmlText:null };
+    const find = ext => Object.keys(zip.files).filter(f=>!zip.files[f].dir && f.toLowerCase().endsWith('.'+ext));
+    const [pdfs,xmls,ofds] = [find('pdf'),find('xml'),find('ofd')];
+    const imgs = [...find('jpg'), ...find('jpeg'), ...find('png')];
+    if (want.pdf&&pdfs.length) result.files.pdf={blob:await zip.files[pdfs[0]].async('blob'),name:pdfs[0]};
+    if (want.xml&&xmls.length) result.files.xml={blob:await zip.files[xmls[0]].async('blob'),name:xmls[0]};
+    if (want.ofd&&ofds.length) result.files.ofd={blob:await zip.files[ofds[0]].async('blob'),name:ofds[0]};
+    if (want.jpg) {
+      if (imgs.length) {
+        result.files.jpg = { blob: await zip.files[imgs[0]].async('blob'), name: imgs[0], generated: false };
+      } else {
+        // 包里没有图片：用 PDF 首页现场生成一张
+        const pdfEntry = pdfs[0];
+        if (pdfEntry) {
+          try {
+            const pb = await zip.files[pdfEntry].async('blob');
+            const jb = await pdfToJpg(pb);
+            if (jb) result.files.jpg = { blob: jb, name: '发票图片.jpg', generated: true };
+          } catch (e) { result.jpgError = e.message; }
+        }
+      }
+    }
+    if (xmls.length) result.xmlText = await zip.files[xmls[0]].async('text');
+    return result;
+  };
+  const fetchInvoice = async (rawUrl, maxRetry) => {
+    await ensureZip();                       // 首次点击时 JSZip 可能还没加载完
+    if (!isRunning) throw new Error('已取消');
+    const blob = await fetchZipBlob(convertToZipUrl(rawUrl), Math.max(2, maxRetry || 4));
+    return unpackZip(blob);
+  };
+  // 浏览器直连被掐断时的兜底：让服务器代取同一个 zip。
+  // 拿回来仍是原始包，走同一个 unpackZip，压缩包结构/明细表与纯前端路径完全一致。
+  const fetchInvoiceViaServer = async (rawUrl) => {
+    await ensureZip();
+    const r = await fetch(SC('/api/kunlun_zip'), {
+      method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({ url: rawUrl })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return unpackZip(await r.blob());
+  };
+
+  // ============ 复制发票链接（原版功能，多来源增强）============
+  window.copyWithTotal = async () => {
+    ping();
+    organizeUrls();
+    const urls = getRawUrls();
+    if (!urls.length) { log('❌ 没有可复制的链接', 'err'); return; }
+    btnCopy.disabled = true; btnCopy.classList.remove('copied', 'failed'); btnCopy.textContent = '⏳提取中…';
+    const amounts = {}, buyers = {};
+    const kunlun = urls.filter(isKunlun), others = urls.filter(u => !isKunlun(u));
+    let done = 0;
+    // 昆仑：纯前端取 金额 + 购买方公司名（并发 6 路，命中缓存直接复用）
+    let reused = 0;
+    await poolMap(kunlun, 6, async (u) => {
+      if (amountCache[u] != null && buyerCache[u]) {
+        amounts[u] = amountCache[u]; buyers[u] = buyerCache[u]; reused++;
+      } else {
+        try {
+          const info = await fetchInfo(u);
+          amounts[u] = info.amount || 0;
+          buyers[u] = info.buyer || '';
+          amountCache[u] = amounts[u]; buyerCache[u] = buyers[u];
+        } catch(e) { amounts[u] = 0; buyers[u] = ''; }
+      }
+      done++; btnCopy.textContent = '⏳ ' + done + '/' + urls.length;
+    });
+    // 其它来源：后端取 金额 + 购买方（诺诺/石化有接口，OSS 无金额）；已缓存的直接复用，不重复请求
+    if (others.length) {
+      const need = others.filter(u => amountCache[u] == null || !buyerCache[u]);
+      reused += others.length - need.length;
+      if (need.length) {
+        try {
+          const j = await fetchAmountRetry(need.join('\n'));
+          for (const u of need) {
+            if (j.amounts && j.amounts[u] != null) amountCache[u] = j.amounts[u];
+            if (j.buyers && j.buyers[u]) buyerCache[u] = j.buyers[u];
+          }
+        } catch(e) { log('金额接口出错：' + e.message, 'err'); }
+      }
+      for (const u of others) {
+        amounts[u] = amountCache[u] != null ? amountCache[u] : 0;
+        buyers[u] = buyerCache[u] || '';
+      }
+    }
+    // 补漏：有链接没拿到购买方时再试（前端重抓 2 次 → 仍失败就交给后端解析），避免公司名整行丢失
+    const lacking = urls.filter(u => !(buyers[u] || '').trim());
+    if (lacking.length) {
+      const needBackend = [];
+      for (const u of lacking) {
+        if (isKunlun(u)) {
+          for (let attempt = 0; attempt < 2 && !(buyers[u] || '').trim(); attempt++) {
+            try {
+              const info = await fetchInfo(u);
+              if (info.buyer) { buyers[u] = info.buyer; buyerCache[u] = info.buyer; }
+              if (!amounts[u] && info.amount) { amounts[u] = info.amount; amountCache[u] = info.amount; }
+            } catch(e) {}
+          }
+        }
+        if (!(buyers[u] || '').trim()) needBackend.push(u);
+      }
+      // 后端兜底：服务端用正则解析 XML，兼容个别浏览器 DOM 解析拿不到字段的情况。
+      // 以前一条一发，几条链接就要等几轮；现在攒成一批一次提交，结果口径不变。
+      if (needBackend.length) {
+        try {
+          const j = await fetchAmountRetry(needBackend.join('\n'));
+          for (const u of needBackend) {
+            if (j.buyers && j.buyers[u]) { buyers[u] = j.buyers[u]; buyerCache[u] = buyers[u]; }
+            if (j.amounts && j.amounts[u] != null && !amounts[u]) amounts[u] = j.amounts[u];
+          }
+        } catch(e) {}
+      }
+    }
+    let calcTotal = 0;
+    const per = urls.map(u => { const a = Number(amounts[u])||0; calcTotal += a; return a; });
+    // 版式：按购买方公司分组，每组内从 1 重新编号，组内先列链接、再「合计：xxx元」、再另起一行写公司名；
+    // 组与组之间用一行 ------ 隔开；全部组结束后再来一行 ------ 和「总计：xxx元」
+    const groups = new Map();
+    urls.forEach((u, i) => {
+      const k = (buyers[u] || '').trim() || '未识别购买方';
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push({ url: u, amt: per[i] });
+    });
+    const companies = [...groups.keys()].filter(k => k !== '未识别购买方');
+    const blocks = [];
+    for (const [name, items] of groups) {
+      const lines = items.map((it, i) => `[${i+1}/${items.length}_¥${it.amt.toFixed(2)}] ${it.url}`);
+      const sub = items.reduce((s, it) => s + it.amt, 0);
+      lines.push(`合计：${sub.toFixed(2)}元`);
+      lines.push(name);
+      blocks.push(lines.join('\n'));
+    }
+    const SEP = '------';
+    let finalText = blocks.join('\n' + SEP + '\n');
+    // 多家公司时，最后再加一行分隔 + 总计
+    if (blocks.length > 1) finalText += '\n' + SEP + `\n总计：${calcTotal.toFixed(2)}元`;
+    const unknown = urls.filter(u => !(buyers[u] || '').trim());
+    let ok = false;
+    try { await navigator.clipboard.writeText(finalText); ok = true; }
+    catch(e) {
+      const ta = document.createElement('textarea'); ta.value = finalText; ta.style.position='fixed'; ta.style.left='-9999px';
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      try { document.execCommand('copy'); ok = true; } catch(_) { ok = false; }
+      document.body.removeChild(ta);
+    }
+    if (reused) log('⚡ 复用上次统计结果 ' + reused + '/' + urls.length + ' 条，无需重复获取', 'info');
+    if (ok) log(`📋 已复制 ${urls.length} 条链接（含购买方公司名，合计 ¥${calcTotal.toFixed(2)}${groups.size>1 ? '，'+groups.size+' 家公司' : ''}）到剪贴板`, 'ok');
+    else { log('❌ 复制失败，请手动复制', 'err'); }
+    if (unknown.length) log(`⚠ 有 ${unknown.length} 张没取到购买方名称（已重试）：${unknown.join('  ')}`, 'warn');
+    // 按钮上给出明确反馈：成功变绿显示「已复制 ✓」，失败变红显示「复制失败」，0.3 秒后恢复
+    btnCopy.disabled = false;
+    const flash = (txt, cls) => {
+      btnCopy.textContent = txt;
+      btnCopy.classList.remove('copied', 'failed');
+      if (cls) btnCopy.classList.add(cls);
+      clearTimeout(btnCopy._t);
+      btnCopy._t = setTimeout(() => {
+        btnCopy.textContent = '复制';
+        btnCopy.classList.remove('copied', 'failed');
+      }, 300);
+    };
+    flash(ok ? '已复制 ✓' : '复制失败', ok ? 'copied' : 'failed');
+  };
+
+  // ============ 中石油昆仑：纯前端下载 + 打包（原版路径）============
+  const frontendDownload = async (urls) => {
+    setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
+    log('开始处理 ' + urls.length + ' 张发票（中石油昆仑 · 纯网页直连）…', 'info'); startTimer();
+    let total = urls.length, ok = 0, fail = 0, amt = 0, a = null;
+    updateStat({total, ok:0, fail:0, amount:0});
+    // 并发下载（默认 5 路），详情日志等全部到齐后按原顺序输出，避免日志乱序
+    let fetchedCount = 0;
+    const fetched = await poolMap(urls, 5, async (u, i) => {
+      if (!isRunning) return { err: new Error('已取消') };
+      let r;
+      try { r = { res: await fetchInvoice(u, 4) }; }
+      catch (e) {
+        // 直连被掐断（CDN 半路断流）：改由服务器代取同一个包，拆包/打包逻辑完全一致
+        try { r = { res: await fetchInvoiceViaServer(u) }; }
+        catch (e2) { r = { err: e }; }   // 两条路都不行才算失败，报错沿用直连那条，文案不变
+      }
+      fetchedCount++;
+      if (fetchedCount % 5 === 0 || fetchedCount === total) log('⏳ 已下载 ' + fetchedCount + '/' + total, 'info');
+      return r;
+    });
+    for (let i=0; i<urls.length; i++) {
+      if (!isRunning) break;
+      a = null;
+      const got = fetched[i] || { err: new Error('已取消') };
+      if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] 下载失败: ' + got.err.message, 'err'); amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue; }
+      try {
+        log('📥 [' + (i+1) + '/' + total + '] ' + urls[i], 'info');
+        const res = got.res;
+        const want = {pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked};
+        // 勾选的格式一个都没有（这个包里只有别的格式）：不算成功，
+        // 否则会出现「成功 N 张」但包里其实没东西，和合计金额也对不上。
+        if (!['pdf','xml','ofd','jpg'].some(k => want[k] && res.files[k])) {
+          fail++;
+          log('  ❌ [' + (i+1) + '/' + total + '] 所选格式该来源未提供', 'err');
+          amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue;
+        }
+        dlFiles.push(res); ok++;
+        if (want.pdf && res.files.pdf) log('    PDF: ' + res.files.pdf.name, 'info'); else if (want.pdf) log('    未找到PDF', 'warn');
+        if (want.xml && res.files.xml) log('    XML: ' + res.files.xml.name, 'info'); else if (want.xml) log('    未找到XML', 'warn');
+        if (want.ofd && res.files.ofd) log('    OFD: ' + res.files.ofd.name, 'info'); else if (want.ofd) log('    未找到OFD', 'warn');
+        if (want.jpg && res.files.jpg) log('    图片: ' + res.files.jpg.name + (res.files.jpg.generated ? '（由 PDF 首页生成）' : ''), 'info');
+        else if (want.jpg) log('    未找到图片' + (res.jpgError ? '（生成失败: ' + res.jpgError + '）' : ''), 'warn');
+        if (res.xmlText) {
+          const doc = parseXML(res.xmlText);
+          a = extractAmount(doc);
+          if (a != null) { amt += a; amountCache[urls[i]] = a; log('    ¥' + a.toFixed(2), 'amt'); } else amountCache[urls[i]] = 0;
+          const b = extractBuyer(doc), tid = extractTaxId(doc);
+          res.buyer = b || '未识别购买方'; res.taxId = tid || '';
+          res.amount = a != null ? a : null;
+          res.date = extractDate(doc) || dateFromText(res.xmlText);
+          res.seller = extractSeller(doc) || sellerFromText(res.xmlText);
+          res.invoiceNo = extractInvoiceNo(doc) || invoiceNoFromText(res.xmlText);
+          res.sellerTaxId = extractSellerTaxId(doc) || sellerTaxFromText(res.xmlText);
+          log('    🏢 ' + res.buyer + (tid ? '｜' + tid : ''), 'info');
+        } else { amountCache[urls[i]] = 0; res.buyer = '未识别购买方'; res.amount = null; res.date = ''; res.seller = '';
+                 res.invoiceNo = ''; res.sellerTaxId = ''; }
+        // 发票号兜底：包里文件名（01_2632700000201876116.pdf 之类）带 18 位以上数字
+        if (!res.invoiceNo) {
+          for (const f of Object.values(res.files || {})) {
+            const m = f && f.name ? String(f.name).match(/\d{18,}/) : null;
+            if (m) { res.invoiceNo = m[0]; break; }
+          }
+        }
+        if (!res.invoiceNo) { const m = String(urls[i]).match(/\d{18,}/); if (m) res.invoiceNo = m[0]; }
+        if (!buyerStats.has(res.buyer)) buyerStats.set(res.buyer, {taxIds:new Set(), count:0, amount:0});
+        const s = buyerStats.get(res.buyer); s.count++; if (a != null) s.amount += a; if (res.taxId) s.taxIds.add(res.taxId);
+        addTitlePair(res.buyer, res.taxId, a);
+      } catch(err) { fail++; log('  ❌ 下载失败: ' + err.message, 'err'); amountCache[urls[i]] = 0; }
+      updateStat({total, ok, fail, amount: amt});
+    }
+    stopTimer(); renderBuyerSummary();
+    await reportBuyerInfo();
+    totalAmt = amt;
+    // 全部失败时也要出总结行，否则界面看着像卡住了（文案与成功时完全一致）
+    log('✅ 处理完成！成功'+ok+' 失败'+fail+' 总计¥'+amt.toFixed(2)+'，点「打包下载」保存', 'ok');
+    setRunning(false);
+  };
+  const packFrontend = async (urls, files) => {
+    if (!files.length) return;
+    const want = {pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked};
+    const safe = s => String(s).replace(/[\\/:*?"<>|\s]+/g, '_').replace(/[. ]+$/, '') || 'unknown';
+    // 包内命名：序号_金额_发票号码_购买方名称（与后端、与明细表序号完全一致）
+    //   序号两位起，失败票不占号；金额取价税合计两位小数，拿不到写 na；
+    //   购买方最多 24 字，避免超长公司名解压报错
+    const baseName = (item, idx, fmt) => {
+      const f = item.files[fmt];
+      const m = String((f && f.name) || '').match(/\.([A-Za-z0-9]{2,5})$/);
+      const ext = m ? m[1].toLowerCase() : fmt;
+      if (item.name_base) return item.name_base + '.' + ext;   // 后端已给最终名，直接复用
+      const no = String(idx + 1).padStart(2, '0');
+      const amt = (item.amount != null && isFinite(item.amount)) ? Number(item.amount).toFixed(2) : 'na';
+      const inv = safe(item.invoiceNo || '无发票号');
+      const b = safe((item.buyer && item.buyer !== '未识别购买方') ? item.buyer : '未识别购买方').slice(0, 24);
+      return no + '_' + amt + '_' + inv + '_' + b + '.' + ext;
+    };
+    log('📦 正在打包（纯前端）…', 'info');
+    try {
+      await ensureZip();
+      const zip = new JSZip();
+      // PDF/OFD/图片本身已是压缩格式，再 DEFLATE 只是白烧 CPU、还更占内存；
+      // 只有 XML 这类纯文本值得压。与后端 zip_dir 的口径保持一致。
+      const STORE = { pdf: 1, ofd: 1, jpg: 1, jpeg: 1, png: 1 };
+      const add = (name, blob, fmt) => zip.file(name, blob, { compression: STORE[fmt] ? 'STORE' : 'DEFLATE' });
+      files.forEach((item, idx) => {
+        const folder = ($('byBuyer').checked && item.buyer) ? safe(item.buyer) : '';
+        const p = name => folder ? folder + '/' + name : name;
+        if (item.files.pdf && want.pdf) add(p('PDF/' + baseName(item, idx, 'pdf')), item.files.pdf.blob, 'pdf');
+        if (item.files.xml && want.xml) add(p('XML/' + baseName(item, idx, 'xml')), item.files.xml.blob, 'xml');
+        if (item.files.ofd && want.ofd) add(p('OFD/' + baseName(item, idx, 'ofd')), item.files.ofd.blob, 'ofd');
+        if (item.files.jpg && want.jpg) add(p('图片/' + baseName(item, idx, 'jpg')), item.files.jpg.blob, 'jpg');
+      });
+      // 明细表按开票日期命名（不是导出当天）：
+      //   同一天 → 11月6日明细表.xlsx；跨多天 → 11月6日-11月8日明细表.xlsx（跨年则带年份）
+      const days = Array.from(new Set(files.map(it => normDate(it.date)).filter(v => /^\d{4}-\d{2}-\d{2}$/.test(v)))).sort();
+      const nd = new Date();
+      const todayStr = nd.getFullYear() + '-' + String(nd.getMonth()+1).padStart(2,'0') + '-' + String(nd.getDate()).padStart(2,'0');
+      if (!days.length) days.push(todayStr);
+      const md = s => parseInt(s.slice(5,7),10) + '月' + parseInt(s.slice(8,10),10) + '日';
+      const f = days[0], l = days[days.length-1];
+      let label;
+      if (f === l) label = md(f);
+      else if (f.slice(0,4) === l.slice(0,4)) label = md(f) + '-' + md(l);
+      else label = f.slice(0,4) + '年' + md(f) + '-' + l.slice(0,4) + '年' + md(l);
+      // 明细表写成 .xlsx：序号 00 格式、列宽自适应、发票号码/税号按文本存
+      zip.file(label + '明细表.xlsx', await buildDetailXlsx(files, label + '明细表'));
+      const blob = await zip.generateAsync({type:'blob', compression:'DEFLATE'});
+      const now = new Date(), m = now.getMonth()+1, d = now.getDate();
+      let namePart = buyerStats.size===1 ? Array.from(buyerStats.keys())[0] : (buyerStats.size+'家购买方');
+      const fname = `${m}.${d}_${totalAmt.toFixed(2)}元_${safe(namePart)}.zip`;
+      await saveFile(blob, fname);
+      log('📦 已保存：' + fname + '（系统分享中选「存储到文件」即可存入手机文件夹）', 'ok');
+    } catch(err) { log('❌ 打包失败: ' + err.message, 'err'); }
+  };
+
+  // ============ 抬头库对比：一致不标注，不一致红色提醒，库外不报错 ============
+  const TEMP_TITLE_KEY = 'inv_temp_titles_v1';
+  const readTempTitles = () => {
+    try { const v = JSON.parse(localStorage.getItem(TEMP_TITLE_KEY) || '[]'); return Array.isArray(v) ? v : []; }
+    catch(e) { return []; }
+  };
+  let titleChecking = false;
+  // 日志按「错误类型」归并，每条只显示 类型｜张数｜金额，不再逐条列出
+  // 公司名/税号/库内正确值（原格式太累赘）。只有「字段跟抬头库对不上」
+  // 才报：库里没有的抬头不对比、正常显示；每组抬头独立判定，与本批次
+  // 其它发票张数多少无关，不会因为「多数是对的」就把少数几张判成开错。
+  const TITLE_LABEL = {
+    '税号不符（抬头在库）': '抬头在库（税号不符）',
+    '抬头与税号不属于同一条记录': '抬头/税号均不符',
+    '抬头疑为错别字，且税号不符': '抬头/税号均不符'
+  };
+  const TITLE_ORDER = ['抬头不符（税号在库）', '抬头在库（税号不符）', '抬头/税号均不符', '抬头或税号未读到'];
+  const checkTitles = async () => {
+    if (titleChecking) return;
+    // 逐组（抬头 + 税号）比对：同名不同税号是两组，各自单独判定，
+    // 避免「抬头对、税号错」被并到同名组里吞掉。
+    const pairs = Array.from(titleGroups.values()).map(g => ({ name: g.name, tax_id: g.tax_id, count: g.count, amount: g.amount || 0 }));
+    if (!pairs.length) return;
+    titleChecking = true;
+    try {
+      const r = await fetch(SC('/api/titles/check'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoices: pairs, temp: readTempTitles() })
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) return;
+      const results = j.results || [];
+      results.forEach((x, i) => {
+        x.count = pairs[i] ? (pairs[i].count || 1) : 1;
+        x.amount = pairs[i] ? (pairs[i].amount || 0) : 0;
+      });
+      const bad = results.filter(x => x.status === 'mismatch');
+      if (bad.length) {
+        const sheets = bad.reduce((a, x) => a + (x.count || 1), 0);
+        const sumAmt = bad.reduce((a, x) => a + (x.amount || 0), 0);
+        const agg = new Map();
+        bad.forEach(x => {
+          const label = TITLE_LABEL[x.reason] || x.reason || '字段不符';
+          if (!agg.has(label)) agg.set(label, { count: 0, amount: 0 });
+          const g = agg.get(label); g.count += (x.count || 1); g.amount += (x.amount || 0);
+        });
+        const labels = TITLE_ORDER.filter(l => agg.has(l)).concat(Array.from(agg.keys()).filter(l => TITLE_ORDER.indexOf(l) < 0));
+        const parts = labels.map(l => l + '｜' + agg.get(l).count + ' 张｜' + agg.get(l).amount.toFixed(2) + '元');
+        log('⚠ 抬头/税号与抬头库不一致（' + bad.length + ' 组 / ' + sheets + ' 张）：', 'bad');
+        log('提醒！' + parts.join('；') + '；', 'bad');
+        log('合计：' + sheets + ' 张｜' + sumAmt.toFixed(2) + '元。', 'bad');
+      }
+      // 抬头与税号都对：不标注，不输出任何内容
+      // 抬头与税号都不在库：不报错，服务端已记入「抬头管理 → 待加入候选」
+    } catch(e) { /* 对比失败不影响原有下载流程 */ }
+    finally { titleChecking = false; }
+  };
+
+  // ============ 购买方（公司名称）汇总：写进运行日志 ============
+  const reportBuyerInfo = () => {
+    if (!buyerStats.size) { log('⚠️ 未能识别任何购买方信息（XML 可能不含购买方节点）', 'warn'); return; }
+    if (buyerStats.size > 1) {
+      log('⚠️ 本批次包含 ' + buyerStats.size + ' 个不同购买方：', 'warn');
+      for (const [name, s] of buyerStats.entries()) {
+        const tids = s.taxIds ? Array.from(s.taxIds) : [];
+        log('   🏢 ' + name + '｜' + s.count + ' 张｜¥' + s.amount.toFixed(2) + (tids.length ? '｜税号 ' + tids.join('/') : ''), 'warn');
+      }
+      log('💡 打包时将按购买方自动分文件夹', 'info');
+    } else {
+      const name = Array.from(buyerStats.keys())[0];
+      const s = buyerStats.get(name);
+      const tids = s.taxIds ? Array.from(s.taxIds) : [];
+      log('✅ 购买方：' + name + (tids.length ? '（税号 ' + tids.join('/') + '）' : '') + '｜共 ' + s.count + ' 张｜¥' + s.amount.toFixed(2), 'ok');
+    }
+    return checkTitles();   // 抬头库对比（开始处理 / 合计 完成时统一触发），返回 Promise 供调用方等它跑完
+  };
+
+  // ============ 诺诺 / 石化 / OSS：走后端（诺诺必须服务端渲染）============
+  const renderBuyerSummary = () => {
+    // 用 DOM 节点拼装而非 innerHTML 字符串：购买方名称来自发票 XML，属外部数据，
+    // 直接拼进 innerHTML 会被当成标签解析（XSS）。createTextNode 保持同样的文本，
+    // 浏览器渲染结果逐字一致，只是不再把公司名当 HTML 执行。
+    const box = $('buyerSummary');
+    box.textContent = '';
+    const keys = Array.from(buyerStats.keys());
+    if (!keys.length) return;
+    const add = t => box.appendChild(document.createTextNode(t));
+    const br = () => box.appendChild(document.createElement('br'));
+    add('购买方统计（' + keys.length + ' 家）：'); br();
+    for (const k of keys) {
+      add('   • ' + k + ' ｜ ' + buyerStats.get(k).count + ' 张 ｜ ¥' + buyerStats.get(k).amount.toFixed(2)); br();
+    }
+  };
+  const backendProcess = async () => {
+    const urls = getRawUrls();
+    if (!urls.length) { log('请先输入有效的发票链接', 'err'); return null; }
+    setRunning(true); token = null; dlFiles = []; buyerStats.clear(); titleGroups.clear(); btnPack.disabled = true;
+    currentJob = null; userCancelled = false; lastFailedUrls = [];
+    const rb0 = $('btnRetry'); if (rb0) rb0.style.display = 'none';
+    logBox.innerHTML=''; $('buyerSummary').innerHTML='';
+    log('开始处理 ' + urls.length + ' 张发票（服务端解析）…', 'info'); startTimer();
+    const body = new URLSearchParams();
+    body.set('urls', urls.join('\n'));
+    getFormats().forEach(f => body.append('formats', f));
+    body.set('by_buyer', $('byBuyer').checked ? '1' : '0');
+    try {
+      // 后台任务 + 轮询：POST 立即拿到 job id，再轮询 /api/process/status/<job>。
+      // 大批量（如 72 张）串行解析要一两分钟，同步等会被网关超时掐断成 HTML，
+      // 前端就报 Unexpected token '<'。异步化后单次请求毫秒级，彻底规避。
+      const r = await fetch(SC('/api/process'), { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body: body.toString() });
+      const first = await r.json();
+      if (!r.ok || first.error) { log('处理失败：' + (first.error||r.status), 'err'); stopTimer(); setRunning(false); return null; }
+      const job = first.job;
+      if (!job) { log('处理失败：响应异常', 'err'); stopTimer(); setRunning(false); return null; }
+      currentJob = job;
+      const bc = $('btnCancel'); if (bc) bc.style.display = 'inline-block';
+      let data = null;
+      const t0 = Date.now();
+      // 超时按条数估算：诺诺约 1.4s/张，再留 2 分钟余量；不足 20 分钟按 20 分钟。
+      // 以前写死 20 分钟，而「单批最多 1000 条」的物理耗时超过 20 分钟，必然前端先超时。
+      const budget = Math.max(20 * 60 * 1000, urls.length * 3000 + 120000);
+      let lastState = '';
+      while (true) {
+        await sleep(1500);
+        let st = null;
+        try {
+          const rs = await fetch(SC('/api/process/status/' + encodeURIComponent(job)));
+          if (rs.ok) st = await rs.json();
+          else if (rs.status === 404) { log('处理失败：任务不存在或已过期（服务可能已重启）', 'err'); stopTimer(); setRunning(false); return null; }
+        } catch(e) { st = null; }   // 单次轮询抖动不算失败，继续等
+        if (st) {
+          if (st.state !== lastState) {
+            lastState = st.state;
+            if (st.state === 'queued') log('⏳ 前面还有批次在处理，已排队，轮到时自动开始…', 'info');
+          }
+          // 进度条：按已处理张数推进，最多 99%（剩下 1% 留给落盘/打包）
+          if (st.progress && st.progress.total) {
+            fill.style.width = Math.min(99, Math.round(st.progress.done / st.progress.total * 100)) + '%';
+          }
+          if (st.state === 'done') { data = st; break; }
+          if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); stopTimer(); setRunning(false); return null; }
+        }
+        if (Date.now() - t0 > budget) {
+          log('处理失败：处理超时（服务端可能仍在继续，稍后可用「重试失败」补跑）', 'err');
+          stopTimer(); setRunning(false); return null;
+        }
+      }
+      currentJob = null;
+      token = data.token;
+      updateStat(data.summary); await renderResults(data.manifest);
+      if (data.cancelled) {
+        log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
+            + ' 条，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
+      } else {
+        log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
+      }
+      btnPack.disabled = false;
+      stopTimer(); setRunning(false);
+      return data;
+    } catch(e) { log('请求出错：' + e.message, 'err'); stopTimer(); setRunning(false); return null; }
+  };
+  const renderResults = async (manifest) => {
+    lastFailedUrls = [];
+    for (const m of manifest) {
+      if (m.error) {
+        // 「已取消」是用户主动停的，不算失败，不进重试清单
+        if (m.url && m.error !== '已取消') lastFailedUrls.push(m.url);
+        log('  ✗ 第 ' + m.idx + ' 条 [' + (m.source||'') + '] ' + m.error, 'err');
+        continue;
+      }
+      // 编号统一用 seq（成功序，与文件名、明细表一致）；旧响应没有 seq 时退回 idx
+      const seq = String(m.seq || m.idx).padStart(2, '0');
+      const amt = (m.amount != null && m.amount !== '') ? ' ¥' + Number(m.amount).toFixed(2) : '';
+      const miss = (m.missing && m.missing.length) ? '（未提供 ' + m.missing.join('/') + '）' : '';
+      log('  ✓ #' + seq + ' [' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
+      if (m.files && m.files.length) log('    ' + m.files.join('  '), 'info');
+      const key = m.buyer || m.seller || '未识别购买方';
+      if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count:0, amount:0 });
+      const bs = buyerStats.get(key); bs.count++;
+      if (m.tax_id) bs.taxIds.add(m.tax_id);
+      addTitlePair(key, m.tax_id, m.amount);
+      if (m.amount != null && m.amount !== '') bs.amount += Number(m.amount);
+    }
+    const rb = $('btnRetry');
+    if (rb) {
+      rb.style.display = lastFailedUrls.length ? 'inline-block' : 'none';
+      rb.textContent = lastFailedUrls.length ? ('重试失败 ' + lastFailedUrls.length + ' 张') : '重试失败';
+    }
+    renderBuyerSummary();
+    await reportBuyerInfo();
+  };
+
+  // ============ 取消 / 重试失败 ============
+  // 取消：只告诉服务端「别再发起新的下载」，已完成的部分仍会打包，可直接下载。
+  window.cancelProcess = async () => {
+    userCancelled = true;
+    const bc = $('btnCancel');
+    if (bc) { bc.disabled = true; bc.textContent = '取消中…'; }
+    if (!currentJob) {          // 纯前端（昆仑）直连：关掉运行标记，未开始的任务会直接跳过
+      setRunning(false);
+      log('已取消：正在下载的会尽快结束，已完成的仍可打包', 'warn');
+      return;
+    }
+    try { await fetch(SC('/api/process/cancel/' + encodeURIComponent(currentJob)), { method: 'POST' }); } catch(e) {}
+    log('正在取消…已完成的发票仍会打包，稍候即可下载', 'warn');
+  };
+  // 重试失败：把失败链接填回输入框，用户点一次「开始处理」即可，不用手工挑。
+  window.retryFailed = () => {
+    if (!lastFailedUrls.length) return;
+    urlList.value = lastFailedUrls.join('\n');
+    syncPh(); updateLinkCount();
+    const rb = $('btnRetry'); if (rb) rb.style.display = 'none';
+    log('已把 ' + lastFailedUrls.length + ' 条失败链接填回输入框，直接点「开始处理」重试', 'info');
+    urlList.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  // ============ 主入口：分流（纯昆仑→前端直连，其它→后端）============
+  window.startProcess = async () => {
+    ping();
+    const urls = getRawUrls();
+    if (!urls.length) { log('请先输入有效的发票链接', 'err'); return; }
+    if (urls.every(isKunlun)) await frontendDownload(urls);   // 你原版：纯网页直连
+    else await backendProcess();                               // 混合/诺诺/石化/OSS：服务端
+  };
+  // 合计：只统计金额与购买方公司名称，不下载、不保存任何文件
+  window.calculateTotal = async () => {
+    ping();
+    organizeUrls();                        // 先整理发票链接（去重/去杂）
+    const urls = getRawUrls();
+    if (!urls.length) return log('请先输入有效的发票链接', 'err');
+    logBox.innerHTML = ''; $('buyerSummary').innerHTML = '';
+    buyerStats.clear(); titleGroups.clear();
+    log('💰 开始金额统计（共 ' + urls.length + ' 条）', 'info'); startTimer();
+    const kunlun = urls.filter(isKunlun), others = urls.filter(u => !isKunlun(u));
+    let total = 0, ok = 0, fail = 0;
+    updateStat({total: urls.length, ok: 0, fail: 0, amount: 0});
+
+    // 昆仑：前端直连取 金额 + 购买方 + 税号（命中缓存直接复用；未命中的并发 6 路抓取）
+    let reuse = 0;
+    const kInfo = new Array(kunlun.length);
+    let kDone = 0;
+    await poolMap(kunlun, 6, async (u, i) => {
+      let amt = amountCache[u], buyer = buyerCache[u] || null, taxId = taxCache[u] || null;
+      const hit = (amt != null) && !!buyer;
+      if (!hit) {
+        try {
+          const info = await fetchInfo(u);
+          if (info.amount != null) amt = info.amount;
+          buyer = info.buyer || buyer; taxId = info.taxId || taxId;
+          if (amt != null) amountCache[u] = amt;
+          if (buyer) buyerCache[u] = buyer;
+          if (taxId) taxCache[u] = taxId;   // 缓存命中时也要能取到税号，否则会被误判为「一致」
+        } catch(e) {}
+      }
+      kInfo[i] = { amt: amt || 0, buyer, taxId, hit };
+      kDone++;
+      if (kDone % 5 === 0 || kDone === kunlun.length) log('🔍 已统计 ' + kDone + '/' + kunlun.length, 'info');
+    });
+    // 直连没取到的（金额或购买方缺失）交给后端补一次：服务端有断点续传，
+    // 比浏览器更能扛 CDN 半路掐线。补到就直接用，日志口径与顺序都不变。
+    const missed = [];
+    for (let i = 0; i < kunlun.length; i++) {
+      const it = kInfo[i];
+      if (!it || !it.amt || !it.buyer) missed.push([i, kunlun[i]]);
+    }
+    if (missed.length) {
+      try {
+        const j = await fetchAmountRetry(missed.map(x => x[1]).join('\n'));
+        for (const [i, u] of missed) {
+          const it = kInfo[i] || (kInfo[i] = { amt: 0, buyer: null, taxId: null, hit: false });
+          if (j.amounts && j.amounts[u] != null) { it.amt = Number(j.amounts[u]) || 0; amountCache[u] = it.amt; }
+          if (j.buyers && j.buyers[u]) { it.buyer = j.buyers[u]; buyerCache[u] = it.buyer; }
+          if (j.tax_ids && j.tax_ids[u]) { it.taxId = j.tax_ids[u]; taxCache[u] = it.taxId; }
+        }
+      } catch(e) {}
+    }
+    for (let i = 0; i < kunlun.length; i++) {
+      const u = kunlun[i], it = kInfo[i] || { amt: 0, buyer: null, taxId: null, hit: false };
+      const amt = it.amt, buyer = it.buyer, taxId = it.taxId;
+      log((it.hit ? '⚡ ' : '🔍 ') + '[' + (i+1) + '/' + kunlun.length + '] ' + u, 'info');
+      if (it.hit) reuse++;
+      if (amt) { total += amt; ok++; log('  ✓ ¥' + amt.toFixed(2), 'amt'); }
+      else { fail++; log('  ⚠ 未提取到金额', 'warn'); }
+      const key = buyer || '未识别购买方';
+      if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count: 0, amount: 0 });
+      const s = buyerStats.get(key); s.count++; s.amount += amt; if (taxId) s.taxIds.add(taxId);
+      addTitlePair(key, taxId, amt);
+      log('  🏢 ' + key + (taxId ? '｜税号 ' + taxId : ''), 'info');
+      updateStat({total: urls.length, ok, fail, amount: total});
+    }
+
+    // 其它来源（诺诺/石化/OSS）：后端取 金额 + 购买方（命中缓存的不再请求）
+    if (others.length) {
+      const need = others.filter(u => amountCache[u] == null || !buyerCache[u]);
+      reuse += others.length - need.length;
+      if (need.length) {
+        try {
+          const j = await fetchAmountRetry(need.join('\n'));
+          for (const u of need) {
+            if (j.amounts && j.amounts[u] != null) amountCache[u] = Number(j.amounts[u]);
+            if (j.buyers && j.buyers[u]) buyerCache[u] = j.buyers[u];
+            if (j.tax_ids && j.tax_ids[u]) taxCache[u] = j.tax_ids[u];
+          }
+        } catch(e) { log('金额接口出错：' + e.message, 'err'); }
+      }
+      for (const u of others) {
+        const amt = Number(amountCache[u]) || 0;
+        const buyer = buyerCache[u] || null;
+        if (amt > 0) { total += amt; ok++; log('  ✓ ¥' + amt.toFixed(2), 'amt'); }
+        else { fail++; log('  ⚠ 未提取到金额', 'warn'); }
+        const key = buyer || '未识别购买方';
+        if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count: 0, amount: 0 });
+        const s = buyerStats.get(key); s.count++; s.amount += amt;
+        if (taxCache[u]) s.taxIds.add(taxCache[u]);
+        addTitlePair(key, taxCache[u], amt);
+        log('  🏢 ' + key, 'info');
+        updateStat({total: urls.length, ok, fail, amount: total});
+      }
+    }
+    if (reuse) log('⚡ 有 ' + reuse + ' 条命中上次统计结果，已直接复用', 'info');
+
+    updateStat({total: urls.length, ok, fail, amount: total});
+    stopTimer();
+    // 顺序：购买方明细 → 分文件夹提示 → 抬头提醒 → 最后一行才是总结，
+    // 日志滚到底时第一眼看到的就是总金额（便于预览）
+    await reportBuyerInfo();
+    log('✅ 统计完成，总金额 ¥' + total.toFixed(2) + '（仅统计，未下载文件）', 'ok');
+    $('statAmount').scrollIntoView({behavior:'smooth'});
+  };
+  window.packAndDownload = async () => {
+    if (token) {  // 后端打包
+      log('正在打包下载…', 'info'); btnPack.disabled = true;
+      try {
+        const r = await fetch(SC('/api/download/' + token));
+        if (!r.ok) { log('打包失败', 'err'); btnPack.disabled=false; return; }
+        const blob = await r.blob();
+        const cd = r.headers.get('Content-Disposition') || '';
+        // 优先取 RFC5987 的 filename*（中文名在这里），否则退回 filename；
+        // 之前只匹配 filename= 会拿到 "_token.zip" 这种丢中文、丢金额的名字
+        let fname = '';
+        const mStar = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+        if (mStar) { try { fname = decodeURIComponent(mStar[1].replace(/["']/g, '').trim()); } catch(e) {} }
+        if (!fname) { const m1 = cd.match(/filename\s*=\s*["']?([^"';]+)/i); if (m1) fname = m1[1].trim(); }
+        if (!fname) fname = '发票批量下载_' + token + '.zip';
+        await saveFile(blob, fname);
+        log('📦 已保存：' + fname + '（系统分享中选「存储到文件」即可存入手机文件夹）', 'ok');
+      } catch(e) { log('下载出错：' + e.message, 'err'); }
+      btnPack.disabled = false;
+    } else if (dlFiles.length) {  // 前端打包（昆仑）
+      await packFrontend(getRawUrls(), dlFiles);
+    } else log('请先点“开始处理”', 'err');
+  };
+
+  updateStat({total:0,ok:0,fail:0,amount:0});
+  syncPh();
+  log('粘贴发票链接后点“开始处理” · ' + BUILD, 'info');
+  log('批量下载工具 by 江枫 JiangFeng08A', 'sign');
+})();
+</script>
+</body>
+</html>
