@@ -222,7 +222,31 @@ final class Issuer {
             if status == 401 || status == 403 { return (false, "Token 无效或权限不足") }
             return (false, "写入黑名单失败（HTTP \(status)）")
         }
+        // 同步把本地台账标记为已撤销，否则列表里状态一直显示「有效」
+        markRevoked(id: id)
         return (true, "已撤销，该设备下次打开 App 时授权失效")
+    }
+
+    /// 回写本地台账：把对应 id 的记录标记为已撤销
+    private static func markRevoked(id: String) {
+        var l = loadLedger()
+        for i in l.items.indices where l.items[i].id == id {
+            l.items[i].revoked = true
+        }
+        saveLedger(l)
+    }
+
+    // MARK: - 删除记录
+
+    /// 从本地台账删除一条记录（只清本地台账，黑名单里的撤销记录保持不变）
+    static func deleteRecord(id: String) -> (Bool, String) {
+        guard !id.isEmpty else { return (false, "缺少记录 id") }
+        var l = loadLedger()
+        let before = l.items.count
+        l.items.removeAll { $0.id == id }
+        guard l.items.count != before else { return (false, "记录不存在") }
+        saveLedger(l)
+        return (true, "记录已删除")
     }
 
     // MARK: - 工具
