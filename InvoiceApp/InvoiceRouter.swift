@@ -833,7 +833,8 @@ class InvoiceRouter {
             return .json(["ok": false, "error": "文件不能超过 5MB"], status: 400)
         }
         guard let file = multipartFile(req) else {
-            return .json(["ok": false, "error": "没有收到上传文件"], status: 400)
+            let ct = (req.headers["content-type"] ?? "无").prefix(48)
+            return .json(["ok": false, "error": "没有收到上传文件（\(req.body.count) 字节，\(ct)）"], status: 400)
         }
         let pairs = TitlesIO.parse(data: file.data, filename: file.name)
         guard !pairs.isEmpty else {
@@ -873,32 +874,47 @@ class InvoiceRouter {
         return .json(["ok": true, "added": added, "dup": dup, "invalid": invalid, "count": items.count])
     }
 
-    /// 从 multipart/form-data 里取出第一个文件
+    /// 从 multipart/form-data 里取出第一个文件。
+    /// 注意：Safari 对中文文件名会用 filename*=UTF-8'' 编码，只认 filename=" 会取不到。
     private func multipartFile(_ req: HTTPReq) -> (name: String, data: Data)? {
         let body = req.body
-        guard let fnMark = "filename=\"".data(using: .utf8),
-              let fnRange = body.range(of: fnMark) else { return nil }
-        let nameStart = fnRange.upperBound
-        guard let quote = "\"".data(using: .utf8),
-              let nameEnd = body.range(of: quote, options: [], in: nameStart..<body.endIndex) else { return nil }
-        let filename = String(data: body[nameStart..<nameEnd.lowerBound], encoding: .utf8) ?? "upload.bin"
-        guard let sep = "\r\n\r\n".data(using: .utf8),
-              let hdrEnd = body.range(of: sep, options: [], in: nameEnd.upperBound..<body.endIndex) else { return nil }
-        let contentStart = hdrEnd.upperBound
-        // boundary 结束标记
         let ct = req.headers["content-type"] ?? ""
+        guard ct.lowercased().contains("multipart/form-data") else { return nil }
+
+        // 边界串
         guard let bRange = ct.range(of: "boundary=") else { return nil }
         var boundary = String(ct[bRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if let semi = boundary.firstIndex(of: ";") { boundary = String(boundary[..<semi]).trimmingCharacters(in: .whitespaces) }
         if boundary.hasPrefix("\"") { boundary = String(boundary.dropFirst().dropLast()) }
-        guard let bData = ("--" + boundary).data(using: .utf8),
-              let nextB = body.range(of: bData, options: [], in: contentStart..<body.endIndex) else { return nil }
-        var contentEnd = nextB.lowerBound
-        guard contentEnd >= contentStart else { return nil }
-        let crlf = "\r\n".data(using: .utf8)!
-        if contentEnd - contentStart >= 2, body.subdata(in: (contentEnd - 2)..<contentEnd) == crlf {
-            contentEnd -= 2
+        guard !boundary.isEmpty else { return nil }
+
+        // 文件名：先 filename="..."，再退回 filename*=UTF-8''...
+        var filename = "upload.bin"
+        if let r = body.range(of: Data("filename=\"".utf8)) {
+            let st = r.upperBound
+            if let e = body.range(of: Data("\"".utf8), options: [], in: st..<body.endIndex) {
+                let raw = String(data: body[st..<e.lowerBound], encoding: .utf8) ?? ""
+                if !raw.isEmpty { filename = raw }
+            }
+        } else if let r = body.range(of: Data("filename*=UTF-8''".utf8)) {
+            let st = r.upperBound
+            if let e = body.range(of: Data("\r\n".utf8), options: [], in: st..<body.endIndex) {
+                let enc = String(data: body[st..<e.lowerBound], encoding: .utf8) ?? ""
+                let dec = enc.removingPercentEncoding ?? enc
+                if !dec.isEmpty { filename = dec }
+            }
         }
-        return (filename, body.subdata(in: contentStart..<contentEnd))
+
+        // 内容：第一个空行之后，到 \r\n--boundary
+        guard let hdrEnd = body.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let contentStart = hdrEnd.upperBound
+        let endMark = Data("\r\n--\(boundary)".utf8)
+        if let endR = body.range(of: endMark, options: [], in: contentStart..<body.endIndex) {
+            guard endR.lowerBound >= contentStart else { return nil }
+            return (filename, body.subdata(in: contentStart..<endR.lowerBound))
+        }
+        // 没有结束边界（少见）：把剩下全部当文件内容
+        return (filename, body.subdata(in: contentStart..<body.endIndex))
     }
 
     /// 打包后的显示名：购买方只有一家就用公司名，多家用「N家购买方」
