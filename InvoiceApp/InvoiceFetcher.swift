@@ -133,13 +133,45 @@ class InvoiceFetcher {
     // MARK: - 统一取数
 
     func resolve(url: String, metaOnly: Bool = false, progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
-        switch classify(url) {
+        let kind = classify(url)
+        switch kind {
         case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly)
         case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
-        case "sinopec", "sinopec_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
-        case "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
-        default: return resolveDirect(url: url, metaOnly: metaOnly)
+        case "sinopec", "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        default:
+            // 陌生链接：若 path 末尾不是文件扩展名，先探一次跳板拿真实地址
+            if maybeRedirector(url) {
+                if let rec = resolveViaRedirect(url: url, metaOnly: metaOnly) { return rec }
+            }
+            return resolveDirect(url: url, metaOnly: metaOnly)
         }
+    }
+
+    /// path 末尾不是常见发票文件扩展名 → 可能是跳板页，值得探测一次
+    private func maybeRedirector(_ url: String) -> Bool {
+        guard let u = URL(string: url) else { return false }
+        let seg = (u.path as NSString).lastPathComponent
+        let ext = (seg as NSString).pathExtension.lowercased()
+        let fileExts: Set<String> = ["pdf", "ofd", "xml", "zip", "jpg", "jpeg", "png", "gif", "bmp", "webp"]
+        return !fileExts.contains(ext)
+    }
+
+    /// 探测跳板目标并转交对应解析器（对应 Python 的 _resolve_via_redirect）
+    private func resolveViaRedirect(url: String, metaOnly: Bool) -> InvoiceRecord? {
+        guard let hop = redirectLocation(url) else { return nil }
+        let loc = hop.1
+        guard !loc.isEmpty else { return nil }
+        guard let next = URL(string: loc, relativeTo: URL(string: url))?.absoluteString else { return nil }
+        guard next != url else { return nil }
+        let ft = classify(next)
+        var rec: InvoiceRecord?
+        switch ft {
+        case "nuonuo": rec = resolveNuonuo(url: next, metaOnly: metaOnly)
+        case "kunlun": rec = resolveKunlun(url: next, metaOnly: metaOnly)
+        case "sinopec", "sinopec_file", "jss_file": rec = resolveSinopecFile(url: next, metaOnly: metaOnly)
+        default: rec = resolveDirect(url: next, metaOnly: metaOnly)
+        }
+        return rec
     }
 
     // MARK: - 诺诺
