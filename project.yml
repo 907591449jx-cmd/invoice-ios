@@ -1,0 +1,49 @@
+name: InvoiceApp
+options:
+  deploymentTarget:
+    iOS: "14.0"
+  bundleIdPrefix: com.jiangfeng
+  createIntermediateGroups: true
+
+targets:
+  InvoiceApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: InvoiceApp
+        includes:
+          - "**/*.swift"
+      - path: InvoiceApp/www
+        type: folder
+        buildPhase: resources
+      - path: InvoiceApp/data
+        type: folder
+        buildPhase: resources
+      - path: InvoiceApp/Assets.xcassets
+    settings:
+      configs:
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: com.jiangfeng.invoice
+          CODE_SIGNING_ALLOWED: NO
+          CODE_SIGNING_REQUIRED: NO
+          CODE_SIGN_IDENTITY: ""
+          IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+          SWIFT_VERSION: "5.0"
+          TARGETED_DEVICE_FAMILY: "1,2"
+          INFOPLIST_FILE: InvoiceApp/Info.plist
+          GENERATE_INFOPLIST_FILE: NO
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+          OTHER_LDFLAGS: ["-lz"]
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.jiangfeng.invoice
+          CODE_SIGNING_ALLOWED: NO
+          CODE_SIGNING_REQUIRED: NO
+          CODE_SIGN_IDENTITY: ""
+          IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+          SWIFT_VERSION: "5.0"
+          TARGETED_DEVICE_FAMILY: "1,2"
+          INFOPLIST_FILE: InvoiceApp/Info.plist
+          GENERATE_INFOPLIST_FILE: NO
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+          OTHER_LDFLAGS: ["-lz"]
