@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="电票通">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="{{ base }}/manifest.webmanifest{{ qs }}">
+<link rel="stylesheet" href="{{ base }}/static/glass.css{{ qs }}{{ '&' if qs else '?' }}v={{ build }}">
+<script src="{{ base }}/static/nav.js{{ qs }}{{ '&' if qs else '?' }}v={{ build }}" defer></script>
+<link rel="icon" href="{{ base }}/icon-192.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ base }}/icon-180.png{{ qs }}{{ '&' if qs else '?' }}v=6">
+<title>激活 · 电票通</title>
+<style>
+body{
+  padding-top:0;min-height:100vh;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;padding:24px 18px;
+}
+body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(34% 24% at 26% 30%, rgba(138,204,255,.78), transparent 72%),
+    radial-gradient(30% 22% at 80% 62%, rgba(172,230,202,.62), transparent 72%),
+    radial-gradient(38% 20% at 46% 92%, rgba(190,222,255,.50), transparent 74%);
+  filter:blur(2px)}
+@media (prefers-color-scheme: dark){
+  body::after{background:
+    radial-gradient(36% 26% at 18% 34%, rgba(30,110,190,.42), transparent 72%),
+    radial-gradient(32% 24% at 84% 64%, rgba(20,140,125,.30), transparent 72%);}
+}
+.box{
+  position:relative;overflow:hidden;width:100%;max-width:370px;padding:28px 22px 20px;border-radius:30px;
+  background:linear-gradient(180deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.62) 58%,rgba(246,251,255,.68) 100%);
+  -webkit-backdrop-filter:blur(30px) saturate(185%);backdrop-filter:blur(30px) saturate(185%);
+  border:1px solid rgba(255,255,255,1);
+  box-shadow:inset 0 1px 0 #fff, inset 0 -1px 0 rgba(190,220,245,.35),
+    inset 0 0 60px rgba(214,240,255,.35),
+    0 30px 60px -30px rgba(16,42,74,.5), 0 2px 8px rgba(16,42,74,.06);
+  color:var(--ink-body);
+}
+.box::before{content:"";position:absolute;left:-20%;right:-20%;top:-58%;height:110%;pointer-events:none;
+  background:radial-gradient(50% 50% at 50% 50%,rgba(176,226,255,.55),transparent 70%);opacity:.55}
+@media (prefers-color-scheme: dark){
+  .box{background:rgba(30,30,33,.62);border-color:rgba(255,255,255,.14);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.12), 0 20px 50px rgba(0,0,0,.6)}
+}
+.logo{position:relative;width:58px;height:58px;border-radius:19px;margin:0 auto 14px;
+  background:var(--accent-fill);
+  -webkit-backdrop-filter:blur(16px) saturate(170%);backdrop-filter:blur(16px) saturate(170%);
+  display:flex;align-items:center;justify-content:center;
+  border:1px solid rgba(255,255,255,.95);
+  box-shadow:inset 0 1px 0 #fff, inset 0 -8px 16px -8px rgba(90,150,205,.35),
+    0 12px 26px -10px rgba(60,140,205,.55);}
+.logo svg{width:30px;height:30px;fill:var(--accent-ink)}
+@media (prefers-color-scheme: dark){
+  .logo{border-color:rgba(255,255,255,.18);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 10px 24px rgba(0,0,0,.4)}
+}
+h1{font-size:20px;font-weight:650;text-align:center;letter-spacing:.1px;color:var(--ink)}
+.sub{font-size:13px;color:var(--ink-3);text-align:center;margin:7px 0 20px;letter-spacing:.2px}
+
+/* 状态条 */
+.status{display:flex;align-items:center;gap:8px;justify-content:center;
+  padding:9px 14px;border-radius:var(--r-pill);font-size:13px;font-weight:600;margin-bottom:18px}
+.status.ok{background:var(--green-soft);color:var(--green);border:1px solid rgba(52,199,89,.28)}
+.status.trial{background:var(--orange-soft);color:var(--orange);border:1px solid rgba(255,149,0,.28)}
+.status.locked{background:var(--red-soft);color:var(--red);border:1px solid rgba(255,59,48,.26)}
+.status .dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+
+/* 设备码块 */
+.dev{margin-bottom:18px}
+.dev-label{font-size:12.5px;color:var(--ink-3);margin-bottom:7px;display:flex;align-items:center;gap:6px}
+.dev-code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:17px;font-weight:600;
+  letter-spacing:1.4px;text-align:center;color:var(--ink);user-select:all;
+  padding:13px 10px;border-radius:var(--r-sm);
+  background:var(--soft-bg);border:1px solid var(--track-line);
+  word-break:break-all;
+}
+.dev-hint{font-size:12px;color:var(--ink-3);margin-top:8px;line-height:1.7;text-align:center}
+
+label{font-size:13px;color:var(--ink-2);display:block;margin-bottom:7px}
+textarea{
+  width:100%;min-height:92px;padding:11px 12px;border-radius:var(--r-sm);
+  border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink);
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.6;
+  resize:vertical;outline:none;
+}
+textarea:focus{border-color:var(--blue)}
+.btn{width:100%;margin-top:16px;height:46px;border-radius:var(--r-pill);font-size:15px;font-weight:650;
+  border:none;background:var(--accent-fill);color:var(--accent-ink);
+  box-shadow:0 10px 22px -10px rgba(60,140,205,.6)}
+.btn:active{transform:translateY(1px)}
+.btn[disabled]{opacity:.5}
+
+.msg{font-size:13px;border-radius:var(--r-sm);padding:0;max-height:0;overflow:hidden;
+  transition:padding .22s,max-height .22s;text-align:center;border:1px solid transparent;margin-top:12px}
+.msg.show{padding:10px 12px;max-height:220px}
+.msg.err{background:var(--red-soft);color:var(--red);border-color:rgba(255,59,48,.26)}
+.msg.ok{background:var(--green-soft);color:var(--green);border-color:rgba(52,199,89,.28)}
+.foot{font-size:12.5px;color:var(--ink-3);text-align:center;margin-top:16px;line-height:1.8;
+  width:100%;max-width:370px}
+.link{font-size:13px;color:var(--ink-3);text-align:center;margin-top:14px}
+.link b{color:var(--blue);cursor:pointer;font-weight:600}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="logo">
+    <svg viewBox="0 0 24 24"><path d="M12 1.7 3.5 5v6.1c0 5.2 3.6 10 8.5 11.2 4.9-1.2 8.5-6 8.5-11.2V5L12 1.7zm0 2.3 6.5 2.5v4.9c0 4.1-2.7 7.9-6.5 9-3.8-1.1-6.5-4.9-6.5-9V6.5L12 4z"/><path d="m10.6 14.4-2.4-2.4-1.3 1.3 3.7 3.7 6.5-6.5-1.3-1.3z"/></svg>
+  </div>
+  <h1>激活授权</h1>
+  <div class="sub">输入卡密解锁全部功能</div>
+
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">读取中…</span></div>
+
+  <div class="dev">
+    <div class="dev-label">本机设备码（发给商家换卡密）</div>
+    <div class="dev-code" id="devCode">--------</div>
+    <div class="dev-hint" id="devHint">点击可复制</div>
+  </div>
+
+  <label>卡密</label>
+  <textarea id="card" placeholder="粘贴卡密（DJT1.开头）" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  <button class="btn" id="btnGo" onclick="activate()">立即激活</button>
+
+  <div class="msg" id="msg"></div>
+
+  <div class="link" id="backLink"><b onclick="location.href='/'">返回首页</b></div>
+</div>
+<div class="foot">卡密与设备绑定，一机一码 · {{ build }}</div>
+
+<script>
+  window.__SCQS__ = "{{ qs }}";
+  const BASE = '{{ base }}';
+  const SC = p => BASE + p + (window.__SCQS__ || '');
+  const $ = id => document.getElementById(id);
+
+  function show(text, kind) {
+    const m = $('msg');
+    m.className = 'msg show ' + (kind || 'err');
+    m.textContent = text;
+  }
+  function hide() { $('msg').className = 'msg'; }
+
+  function renderStatus(j) {
+    const el = $('status'), t = $('statusText');
+    $('devCode').textContent = j.device_code || '--------';
+    if (j.activated) {
+      el.className = 'status ok';
+      t.textContent = '已激活 · 永久有效';
+    } else if (j.trial_days_left > 0) {
+      el.className = 'status trial';
+      t.textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
+    } else {
+      el.className = 'status locked';
+      t.textContent = j.clock_tampered ? '检测到系统时间异常' : '试用已结束 · 请输入卡密';
+    }
+    if (j.clock_tampered) {
+      $('devHint').textContent = '系统时间被回拨，功能已锁定。请把手机时间调回正确值后重新打开本页面。';
+    }
+  }
+
+  async function load() {
+    try {
+      const r = await fetch(SC('/api/license/info'), { credentials: 'same-origin' });
+      const j = await r.json();
+      renderStatus(j);
+    } catch (e) {
+      $('statusText').textContent = '读取失败';
+    }
+  }
+
+  async function activate() {
+    const card = $('card').value.trim();
+    if (!card) { show('请输入卡密', 'err'); return; }
+    const btn = $('btnGo');
+    btn.disabled = true; btn.textContent = '验证中…'; hide();
+    try {
+      const r = await fetch(SC('/api/license/activate'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ card: card })
+      });
+      const j = await r.json();
+      if (j.ok) {
+        show(j.message || '激活成功', 'ok');
+        renderStatus(j);
+        $('card').value = '';
+        setTimeout(() => { location.href = '/'; }, 1200);
+      } else {
+        show(j.error || '激活失败', 'err');
+      }
+    } catch (e) {
+      show('网络异常：' + e.message, 'err');
+    }
+    btn.disabled = false; btn.textContent = '立即激活';
+  }
+
+  // 点设备码即复制
+  $('devCode').addEventListener('click', async function () {
+    const code = this.textContent.trim();
+    if (!code || code === '--------') return;
+    try {
+      await navigator.clipboard.writeText(code);
+      $('devHint').textContent = '已复制：' + code;
+    } catch (e) {
+      $('devHint').textContent = '请长按手动复制';
+    }
+  });
+
+  load();
+</script>
+</body>
+</html>
