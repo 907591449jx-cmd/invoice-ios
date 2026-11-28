@@ -50,12 +50,8 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if navigationAction.shouldPerformDownload {
-                if #available(iOS 14.5, *) {
-                    decisionHandler(.download)
-                } else {
-                    decisionHandler(.cancel)
-                }
+            if #available(iOS 14.5, *), navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
             } else {
                 decisionHandler(.allow)
             }
