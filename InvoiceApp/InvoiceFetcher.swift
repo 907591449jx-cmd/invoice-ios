@@ -151,7 +151,8 @@ class InvoiceFetcher {
         switch kind {
         case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly, throttle: throttle)
         case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
-        case "sinopec", "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        case "sinopec": return resolveSinopec(url: url, metaOnly: metaOnly)
+        case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
         default:
             // 陌生链接：若 path 末尾不是文件扩展名，先探一次跳板拿真实地址
             if needsProbe(url) {
@@ -201,7 +202,8 @@ class InvoiceFetcher {
         switch ft {
         case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly, throttle: throttle)
         case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
-        case "sinopec", "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        case "sinopec": return resolveSinopec(url: url, metaOnly: metaOnly)
+        case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
         default: return resolveDirect(url: url, metaOnly: metaOnly)
         }
     }
@@ -360,6 +362,50 @@ class InvoiceFetcher {
 
     // MARK: - 石化 / JSS / 直链
 
+    /// 石化短信短链 invoice.sinopec.com/<短码>：页面是 SPA，真实数据走专用接口
+    private func resolveSinopec(url: String, metaOnly: Bool) -> InvoiceRecord? {
+        let code = url.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .components(separatedBy: "/").last ?? ""
+        guard !code.isEmpty else { return nil }
+        let api = "https://invoice.sinopec.com/api/invoice-digital-download-cos/delivery/getInvoiceDetail?invoiceNo=\(code)"
+        guard let d = downloadBytes(api),
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+              let data = j["data"] as? [String: Any] else { return nil }
+
+        var meta: [String: Any] = [
+            "invoice_no": data["invoiceNo"] ?? NSNull(),
+            "date": normalizeDate(data["issueDate"] as? String ?? ""),
+            "amount": data["taxInclusiveTotalAmount"] ?? NSNull(),
+            "seller": data["sellerName"] ?? "中国石化",
+            "seller_tax_id": data["sellerTaxNo"] ?? data["sellerTaxNum"] ?? "",
+            "buyer": data["buyerName"] ?? "",
+            "tax_id": data["buyerTaxNo"] ?? data["buyerTaxNum"] ?? ""
+        ]
+        var files: [InvoiceFile] = []
+        if !metaOnly {
+            for (fmt, key) in [("pdf", "pdfUrl"), ("ofd", "ofdUrl"), ("xml", "xmlUrl")] {
+                guard let fu = data[key] as? String, !fu.isEmpty else { continue }
+                files.append(InvoiceFile(fmt: fmt, url: fu, data: nil))
+            }
+        }
+        // 接口没给购买方税号时，从 XML 补一次
+        if (meta["tax_id"] as? String ?? "").isEmpty,
+           let xu = data["xmlUrl"] as? String,
+           let xd = downloadBytes(xu), let text = String(data: xd, encoding: .utf8) {
+            mergeMeta(&meta, parseXML(text))
+        }
+        return InvoiceRecord(meta: meta, files: files, source: "sinopec")
+    }
+
+    /// 把「2026年09月30日 13:37:01」这类日期归一成 2026-09-30
+    private func normalizeDate(_ s: String) -> String {
+        let pattern = "(\\d{4})\\s*[年\\-/.]\\s*(\\d{1,2})\\s*[月\\-/.]\\s*(\\d{1,2})"
+        guard let y = regexFirst(s, pattern: pattern, group: 1),
+              let m = regexFirst(s, pattern: pattern, group: 2),
+              let d = regexFirst(s, pattern: pattern, group: 3) else { return s }
+        return String(format: "%@-%02d-%02d", y, Int(m) ?? 0, Int(d) ?? 0)
+    }
+
     private func resolveSinopecFile(url: String, metaOnly: Bool) -> InvoiceRecord? {
         guard let u = URL(string: url) else { return nil }
         var meta: [String: Any] = [
@@ -493,8 +539,6 @@ class InvoiceFetcher {
         var info: [String: Any]?
 
         if ["pdf", "ofd", "xml", "jpg", "jpeg", "png"].contains(ext) {
-            let host = (u.host ?? "").lowercased()
-            let isOSS = host.contains("aliyuncs.com") || host.contains("oss-") || host.contains("invoice-center")
             let comps = URLComponents(string: url)
             let path = comps?.path ?? u.path
             var schemeHost = "\(comps?.scheme ?? "https")://\(u.host ?? "")"
@@ -509,16 +553,14 @@ class InvoiceFetcher {
                     if let text = String(data: d, encoding: .utf8) { info = parseXML(text) }
                 }
             } else if ext == "pdf" {
-                // OSS 上同一基名常并存 pdf/ofd/xml，XML 字段最权威（金额、购买方、税号）
-                if isOSS {
-                    let xmlURL = base + "xml" + querySuffix
-                    if headExists(xmlURL), let xd = downloadBytes(xmlURL), let text = String(data: xd, encoding: .utf8) {
-                        mergeMeta(&meta, parseXML(text))
-                        if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: xmlURL, data: xd)) }
-                    }
-                    let ofdURL = base + "ofd" + querySuffix
-                    if headExists(ofdURL), !metaOnly { files.append(InvoiceFile(fmt: "ofd", url: ofdURL, data: nil)) }
+                // 同一基名常并存 pdf/ofd/xml（OSS、JSS 都是这种布局），XML 字段最权威
+                let xmlURL = base + "xml" + querySuffix
+                if headExists(xmlURL), let xd = downloadBytes(xmlURL), let text = String(data: xd, encoding: .utf8) {
+                    mergeMeta(&meta, parseXML(text))
+                    if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: xmlURL, data: xd)) }
                 }
+                let ofdURL = base + "ofd" + querySuffix
+                if headExists(ofdURL), !metaOnly { files.append(InvoiceFile(fmt: "ofd", url: ofdURL, data: nil)) }
                 // PDF 本体：解析文本层兜底（扫描件无文本层时字段留空）
                 if let d = downloadBytes(url) {
                     if !metaOnly { files.append(InvoiceFile(fmt: "pdf", url: url, data: d)) }
