@@ -112,6 +112,25 @@
   </div>
 
   <div id="panel" style="display:none">
+    <!-- 卡密管理：签发记录 + 撤销 -->
+    <div class="lic-title">卡密管理 <span class="lic-badge" id="licN">0 张</span></div>
+    <div class="card" style="padding:14px 15px 12px">
+      <div class="lic-sum">
+        <div class="sum-i"><b id="cTotal">0</b><span>已签发</span></div>
+        <div class="sum-i g"><b id="cPerm">0</b><span>永久卡</span></div>
+        <div class="sum-i"><b id="cDur">0</b><span>限期卡</span></div>
+        <div class="sum-i w"><b id="cRev">0</b><span>已撤销</span></div>
+      </div>
+      <div id="licEmpty" class="lic-empty">还没有签发记录（点头像菜单「卡密签发」生成）</div>
+      <div id="licTableBox" style="display:none;overflow-x:auto">
+        <table class="lic-table">
+          <thead><tr><th>序号</th><th>时间</th><th>设备码</th><th>期限</th><th>备注</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody id="licBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="lic-title">账号管理 <span class="lic-badge" id="accN">0</span></div>
     <div class="sum">
       <div class="sum-i"><b id="sOk">0</b><span>已授权</span></div>
       <div class="sum-i w"><b id="sPend">0</b><span>待审核</span></div>
@@ -266,11 +285,105 @@
     boot();
   }
 
+  /* ============ 卡密管理 ============ */
+  const licEsc = x => String(x == null ? '' : x).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const licFmtT = ts => { const d = new Date(ts * 1000); const p2 = n => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); };
+
+  async function loadCards() {
+    try {
+      const r = await fetch(SC('/api/issuer/info'), { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.ok) return;
+      renderCards(j.items || []);
+    } catch (e) { /* 静默：卡密信息加载失败不阻塞账号管理 */ }
+  }
+
+  function renderCards(items) {
+    const rev = items.filter(x => x.revoked).length;
+    const dur = items.filter(x => x.dur > 0 && !x.revoked).length;
+    $('licN').textContent = items.length + ' 张';
+    $('cTotal').textContent = items.length;
+    $('cPerm').textContent = items.length - rev - dur;
+    $('cDur').textContent = dur;
+    $('cRev').textContent = rev;
+    $('licEmpty').style.display = items.length ? 'none' : 'block';
+    $('licTableBox').style.display = items.length ? 'block' : 'none';
+    const body = $('licBody');
+    body.innerHTML = '';
+    for (const it of items) {
+      const tr = document.createElement('tr');
+      if (it.revoked) tr.className = 'rev';
+      const td = (text, plain) => { const c = document.createElement('td'); if (plain) c.className = 'plain'; c.textContent = text; return c; };
+      tr.append(td(it.seq), td(licFmtT(it.t)), td(it.dev), td(it.dur > 0 ? it.dur + ' 天' : '永久'), td(it.note || '—', true));
+      const st = document.createElement('td');
+      st.innerHTML = it.revoked ? '<span class="lic-badge rev">已撤销</span>' : '<span class="lic-badge">有效</span>';
+      const op = document.createElement('td');
+      const bc = document.createElement('button'); bc.className = 'lic-btn'; bc.textContent = '复制';
+      bc.onclick = () => copyCard(it.card, bc);
+      const br = document.createElement('button'); br.className = 'lic-btn danger'; br.style.marginLeft = '5px';
+      br.textContent = it.revoked ? '已撤销' : '撤销';
+      br.disabled = !!it.revoked;
+      br.onclick = () => revokeCard(it, br);
+      op.append(bc, br);
+      tr.append(st, op);
+      body.appendChild(tr);
+    }
+  }
+
+  function copyCard(text, btn) {
+    const done = () => { btn.textContent = '已复制'; setTimeout(() => btn.textContent = '复制', 1200); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopyCard(text, done));
+    } else fallbackCopyCard(text, done);
+  }
+  function fallbackCopyCard(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    ta.remove();
+  }
+
+  async function revokeCard(it, btn) {
+    if (!confirm('撤销序号 ' + it.seq + '（设备 ' + it.dev + '）的卡密？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。')) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch(SC('/api/issuer/revoke'), {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: it.id, note: (it.note || '') + ' 设备' + it.dev })
+      });
+      const j = await r.json();
+      if (j.ok) { toast('已撤销（序号 ' + it.seq + '）'); loadCards(); }
+      else {
+        btn.disabled = false;
+        if ((j.error || '').indexOf('Token') >= 0) return promptLicToken(it);
+        toast(j.error || '撤销失败');
+      }
+    } catch (e) { btn.disabled = false; toast('撤销失败：' + e.message); }
+  }
+
+  async function promptLicToken(it) {
+    const token = prompt('撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）：');
+    if (!token) { loadCards(); return; }
+    const r = await fetch(SC('/api/issuer/token'), {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token })
+    });
+    const j = await r.json();
+    if (j.ok) { toast('Token 已保存'); revokeCard(it, { disabled: false }); }
+    else toast('Token 保存失败');
+  }
+
   function boot() {
     /* 能拿到这个页面说明服务端已校验过管理员身份，直接用直出数据铺首屏 */
     $('loginCard').style.display = 'none';
     $('panel').style.display = 'block';
     $('who').textContent = window.__WHO__ || '';
+    loadCards();
     if (window.__INIT_USERS__) {
       applyUsers(window.__INIT_USERS__);
       /* 页面可能来自浏览器 30s 内的缓存副本：刚审批过就立刻校对，否则空转时静默校对一次 */
@@ -287,6 +400,7 @@
   function applyUsers(list) {
     ALL = list || [];
     SIG = sigOf(list);
+    if ($('accN')) $('accN').textContent = ALL.length;
     const pend = ALL.filter(u => !u.admin && u.status !== 'approved');
     $('sOk').textContent = ALL.filter(u => u.admin || u.status === 'approved').length;
     $('sPend').textContent = pend.length;
