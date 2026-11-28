@@ -347,6 +347,8 @@ class InvoiceRouter {
               let me = users()[key] as? [String: Any], me["admin"] as? Bool == true else {
             return .json(["ok": false, "error": "需要管理员权限"], status: 403)
         }
+        if p == "/api/titles/export" && req.method == "GET" { return titlesExport() }
+        if p == "/api/titles/import" && req.method == "POST" { return titlesImport(req) }
         var t = titlesData()
         let j = jsonBody(req)
         if p == "/api/titles/list" && req.method == "GET" { return .json(["ok": true, "items": t["items"] ?? [], "candidates": t["candidates"] ?? []]) }
@@ -737,6 +739,97 @@ class InvoiceRouter {
 
     private func tokenMeta(_ token: String) -> [String: Any]? {
         readJSON(work.appendingPathComponent(token + ".json"))
+    }
+
+    // MARK: - 抬头导入导出
+
+    /// 导出全部抬头为 xlsx（两列：抬头名称、税号）
+    private func titlesExport() -> HTTPResp {
+        let items = titlesData()["items"] as? [[String: Any]] ?? []
+        let rows = items.map { (name: $0["name"] as? String ?? "", tax: $0["tax_id"] as? String ?? "") }
+        let data = TitlesIO.makeXlsx(rows: rows)
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd"
+        let name = "抬头库_\(f.string(from: Date())).xlsx"
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? "titles.xlsx"
+        let cd = "attachment; filename=\"titles.xlsx\"; filename*=UTF-8''\(encoded)"
+        return .data(data, type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     extra: ["Content-Disposition": cd])
+    }
+
+    /// 导入抬头：只新增，重复（归一化后比对）跳过，不覆盖不删除
+    private func titlesImport(_ req: HTTPReq) -> HTTPResp {
+        guard req.body.count <= 5_000_000 else {
+            return .json(["ok": false, "error": "文件不能超过 5MB"], status: 400)
+        }
+        guard let file = multipartFile(req) else {
+            return .json(["ok": false, "error": "没有收到上传文件"], status: 400)
+        }
+        let pairs = TitlesIO.parse(data: file.data, filename: file.name)
+        guard !pairs.isEmpty else {
+            return .json(["ok": false, "error": "文件里没有可识别的抬头数据"], status: 400)
+        }
+        guard pairs.count <= 5000 else {
+            return .json(["ok": false, "error": "单次最多导入 5000 条"], status: 400)
+        }
+        var t = titlesData()
+        var items = t["items"] as? [[String: Any]] ?? []
+        var existing = Set(items.map { TitlesIO.key($0["name"] as? String ?? "", $0["tax_id"] as? String ?? "") })
+        var minOrder = items.compactMap { $0["order"] as? Int }.min() ?? 0
+        var added = 0, dup = 0, invalid = 0
+        var newlyAdded: [String] = []
+        for p in pairs {
+            let name = p.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tax = TitlesIO.normTax(p.tax)
+            guard !name.isEmpty, !tax.isEmpty else { invalid += 1; continue }
+            let k = TitlesIO.key(name, tax)
+            guard !existing.contains(k) else { dup += 1; continue }
+            minOrder -= 1
+            items.append(["id": randomHex(8), "name": name, "tax_id": tax,
+                          "added": nowMS(), "order": minOrder])
+            existing.insert(k)
+            newlyAdded.append(k)
+            added += 1
+        }
+        t["items"] = items
+        // 已入库的从候选里移除
+        if !newlyAdded.isEmpty {
+            var cands = t["candidates"] as? [[String: Any]] ?? []
+            let set = Set(newlyAdded)
+            cands.removeAll { set.contains(TitlesIO.key($0["name"] as? String ?? "", $0["tax_id"] as? String ?? "")) }
+            t["candidates"] = cands
+        }
+        saveTitles(t)
+        return .json(["ok": true, "added": added, "dup": dup, "invalid": invalid, "count": items.count])
+    }
+
+    /// 从 multipart/form-data 里取出第一个文件
+    private func multipartFile(_ req: HTTPReq) -> (name: String, data: Data)? {
+        let body = req.body
+        guard let fnMark = "filename=\"".data(using: .utf8),
+              let fnRange = body.range(of: fnMark) else { return nil }
+        let nameStart = fnRange.upperBound
+        guard let quote = "\"".data(using: .utf8),
+              let nameEnd = body.range(of: quote, options: [], in: nameStart..<body.endIndex) else { return nil }
+        let filename = String(data: body[nameStart..<nameEnd.lowerBound], encoding: .utf8) ?? "upload.bin"
+        guard let sep = "\r\n\r\n".data(using: .utf8),
+              let hdrEnd = body.range(of: sep, options: [], in: nameEnd.upperBound..<body.endIndex) else { return nil }
+        let contentStart = hdrEnd.upperBound
+        // boundary 结束标记
+        let ct = req.headers["content-type"] ?? ""
+        guard let bRange = ct.range(of: "boundary=") else { return nil }
+        var boundary = String(ct[bRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if boundary.hasPrefix("\"") { boundary = String(boundary.dropFirst().dropLast()) }
+        guard let bData = ("--" + boundary).data(using: .utf8),
+              let nextB = body.range(of: bData, options: [], in: contentStart..<body.endIndex) else { return nil }
+        var contentEnd = nextB.lowerBound
+        if contentEnd >= contentStart else { return nil }
+        let crlf = "\r\n".data(using: .utf8)!
+        if contentEnd - contentStart >= 2, body.subdata(in: (contentEnd - 2)..<contentEnd) == crlf {
+            contentEnd -= 2
+        }
+        return (filename, body.subdata(in: contentStart..<contentEnd))
     }
 
     /// 打包后的显示名：购买方只有一家就用公司名，多家用「N家购买方」
