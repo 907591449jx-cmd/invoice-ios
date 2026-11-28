@@ -15,6 +15,15 @@
 <title>卡密签发 · 电票通</title>
 <style>
 body{padding:16px 16px 40px}
+/* 顶部浮动提示：长页面里反馈必须在视口内可见，否则点了像没反应 */
+#toast{position:fixed;top:14px;left:16px;right:16px;z-index:900;
+  max-width:560px;margin:0 auto;padding:11px 14px;border-radius:12px;
+  font-size:13px;font-weight:600;text-align:center;line-height:1.6;
+  opacity:0;transform:translateY(-8px);transition:all .22s;pointer-events:none;
+  box-shadow:0 8px 24px rgba(16,42,74,.25)}
+#toast.show{opacity:1;transform:translateY(0)}
+#toast.ok{background:var(--green-soft);color:var(--green);border:1px solid rgba(52,199,89,.3)}
+#toast.err{background:var(--red-soft);color:var(--red);border:1px solid rgba(255,59,48,.3)}
 .top{display:flex;align-items:center;gap:10px;margin-bottom:2px}
 .back{flex:none;width:34px;height:34px;border-radius:50%;border:1px solid var(--track-line);
   background:var(--soft-bg);color:var(--ink-2);font-size:17px;line-height:1;
@@ -63,6 +72,7 @@ td.plain{font-family:inherit}
 </style>
 </head>
 <body>
+<div id="toast"></div>
 <div class="top">
   <button class="back" id="btnBack" title="返回">‹</button>
   <h1>卡密签发</h1>
@@ -131,10 +141,19 @@ td.plain{font-family:inherit}
   const SC = p => BASE + p + (window.__SCQS__ || '');
   const $ = id => document.getElementById(id);
 
+  let toastTimer = null;
+  function toast(text, ok) {
+    const t = $('toast');
+    t.textContent = text;
+    t.className = 'show ' + (ok ? 'ok' : 'err');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.className = ''; }, 3200);
+  }
   function showMsg(text, ok) {
+    toast(text, ok);                       // 视口内必见
     const m = $('msg');
     m.className = 'msg show ' + (ok ? 'ok' : 'err');
-    m.textContent = text;
+    m.textContent = text;                  // 底部也保留一份
   }
   function hideMsg() { $('msg').className = 'msg'; }
 
