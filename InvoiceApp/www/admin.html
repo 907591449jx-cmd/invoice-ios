@@ -319,8 +319,9 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
     if (ok && j.ok) { toast('已撤销（序号 ' + it.seq + '）', true); loadCards(); }
     else {
       btn.disabled = false;
-      if ((j.error || '').indexOf('Token') >= 0) return promptLicToken(it);
-      toast(j.error || '撤销失败', false);
+      const err = j.error || '';
+      if (err.indexOf('尚未配置') >= 0 || err.indexOf('Token 无效') >= 0) return promptLicToken(it);
+      toast('撤销失败：' + err, false);
     }
   }
 
@@ -332,7 +333,14 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
     });
     if (!token) { loadCards(); return; }
     const { ok } = await api('/api/issuer/token', 'POST', { token: token });
-    if (ok) { toast('Token 已保存，请重试撤销', true); loadCards(); }
+    if (ok) {
+      toast('Token 已保存，正在自动重试撤销…', true);
+      loadCards();
+      setTimeout(function () {
+        const b = document.createElement('button');
+        doRevokeCard(it, b);
+      }, 300);
+    }
     else toast('Token 保存失败', false);
   }
 
