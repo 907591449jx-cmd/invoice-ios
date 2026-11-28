@@ -20,7 +20,6 @@
 #loginCard{padding:22px 20px}
 #err{color:var(--red);font-size:13px;min-height:18px;margin-bottom:6px}
 
-/* 顶部浮动提示（safe-area，避免被状态栏挡住） */
 #toast{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:16px;right:16px;z-index:900;
   max-width:560px;margin:0 auto;padding:11px 14px;border-radius:12px;
   font-size:13px;font-weight:600;text-align:center;line-height:1.6;
@@ -52,25 +51,47 @@
 
 .lic-title{font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px;margin:14px 0 10px}
 .lic-badge{font-size:11px;font-weight:600;padding:2px 9px;border-radius:20px;
-  background:var(--green-soft);color:var(--green)}
-.lic-badge.rev{background:var(--red-soft);color:var(--red)}
+  background:var(--green-soft);color:var(--green);white-space:nowrap}
+.badge{font-size:11px;font-weight:600;padding:2px 9px;border-radius:20px;flex:none;white-space:nowrap}
+.badge.ok2{background:var(--green-soft);color:var(--green)}
+.badge.rev{background:var(--red-soft);color:var(--red)}
 
-/* 签发记录表：横向可滚，操作列不换行、按钮够大好点 */
-.table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
-.lic-table{width:100%;min-width:520px;border-collapse:collapse;font-size:12.5px}
-.lic-table th{color:var(--ink-3);font-weight:600;text-align:left;padding:8px 6px;
-  border-bottom:1px solid var(--hair);white-space:nowrap}
-.lic-table td{padding:10px 6px;border-bottom:1px solid var(--hair);color:var(--ink-2);
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;vertical-align:middle}
-.lic-table td.plain{font-family:inherit}
-.lic-table td.ops{white-space:nowrap}
-.lic-table tr.rev{opacity:.55}
-.lic-btn{display:inline-block;padding:9px 15px;font-size:13px;border-radius:11px;font-weight:600;
-  background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line);width:auto;margin:0;
-  min-width:64px;text-align:center}
-.lic-btn.danger{color:var(--red);border-color:rgba(255,59,48,.24)}
-.lic-btn[disabled]{opacity:.5}
+/* 签发记录：一条两行 */
+.rec{padding:13px 2px;border-bottom:1px solid var(--hair)}
+.rec:last-child{border-bottom:none}
+.rec.rev{opacity:.55}
+.rec-top{display:flex;align-items:center;gap:8px}
+.rec-seq{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:700;flex:none}
+.rec-date{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:var(--ink-3);
+  white-space:nowrap;flex:none}
+.rec-sp{flex:1}
+.rec-dev{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--ink-2);
+  margin-top:8px;letter-spacing:.3px;word-break:break-all}
+.rec-sub{font-size:12px;color:var(--ink-3);margin-top:5px}
 .lic-empty{font-size:13px;color:var(--ink-3);text-align:center;padding:16px 0}
+
+.btn-mini{display:inline-block;padding:8px 14px;font-size:12.5px;border-radius:10px;font-weight:600;
+  background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line);width:auto;margin:0;
+  min-width:62px;text-align:center;white-space:nowrap;flex:none}
+.btn-mini.danger{color:var(--red);border-color:rgba(255,59,48,.24)}
+.btn-mini[disabled]{opacity:.5}
+
+/* 自绘确认/输入弹窗 */
+.dlg-mask{position:fixed;inset:0;z-index:950;background:rgba(10,20,32,.4);
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
+  display:none;align-items:center;justify-content:center;padding:24px}
+.dlg-mask.show{display:flex}
+.dlg{width:100%;max-width:310px;background:var(--glass-solid);border:1px solid var(--glass-line);
+  border-radius:16px;padding:18px 16px 14px;box-shadow:0 22px 55px rgba(0,0,0,.32)}
+.dlg-t{font-size:15.5px;font-weight:650;margin-bottom:8px}
+.dlg-d{font-size:13px;color:var(--ink-2);line-height:1.75;white-space:pre-line}
+.dlg-i{width:100%;margin-top:12px;padding:10px 11px;border-radius:10px;
+  border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink);font-size:14px;outline:none}
+.dlg-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:15px}
+.dlg-b{height:43px;border-radius:12px;font-size:14px;font-weight:650;
+  border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink-2)}
+.dlg-b.ok{background:var(--red);color:#fff;border-color:var(--red)}
+.dlg-b.ok.blue{background:#0a84ff;color:#fff;border-color:#0a84ff}
 
 label{font-size:13px;color:var(--ink-2);display:block;margin:11px 0 6px}
 input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius:var(--r-sm);
@@ -105,7 +126,6 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
   </div>
 
   <div id="panel" style="display:none">
-    <!-- 卡密管理：签发记录 + 撤销 -->
     <div class="lic-title">卡密管理 <span class="lic-badge" id="licN">0 张</span></div>
     <div class="card" style="padding:14px 15px 12px">
       <div class="sum4">
@@ -115,17 +135,24 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
         <div class="c w"><b id="cRev">0</b><span>已撤销</span></div>
       </div>
       <div id="licEmpty" class="lic-empty">还没有签发记录（点头像菜单「卡密签发」生成）</div>
-      <div id="licTableBox" class="table-scroll" style="display:none">
-        <table class="lic-table">
-          <thead><tr><th>序号</th><th>时间</th><th>设备码</th><th>期限</th><th>备注</th><th>状态</th><th>操作</th></tr></thead>
-          <tbody id="licBody"></tbody>
-        </table>
-      </div>
+      <div id="licList"></div>
     </div>
 
     <div class="foot">
       管理员：<span id="who"></span> · <a href="#" onclick="doLogout();return false">退出登录</a><br>
       电票通 · 卡密与设备绑定，一机一码
+    </div>
+  </div>
+</div>
+
+<div class="dlg-mask" id="dlgMask">
+  <div class="dlg">
+    <div class="dlg-t" id="dlgTitle"></div>
+    <div class="dlg-d" id="dlgDesc"></div>
+    <input class="dlg-i" id="dlgInput" style="display:none">
+    <div class="dlg-btns">
+      <button class="dlg-b" id="dlgCancel">取消</button>
+      <button class="dlg-b ok blue" id="dlgOk">确定</button>
     </div>
   </div>
 </div>
@@ -145,6 +172,33 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
     toastTimer = setTimeout(function(){ t.className = ''; }, 3200);
   }
 
+  /* 自绘弹窗（不依赖原生 confirm/prompt） */
+  function dialog(opts) {
+    return new Promise(function (resolve) {
+      const m = $('dlgMask');
+      $('dlgTitle').textContent = opts.title || '';
+      $('dlgDesc').textContent = opts.desc || '';
+      const inp = $('dlgInput');
+      if (opts.input) {
+        inp.style.display = 'block';
+        inp.value = opts.value || '';
+        inp.placeholder = opts.placeholder || '';
+      } else inp.style.display = 'none';
+      const ok = $('dlgOk'), cancel = $('dlgCancel');
+      ok.className = 'dlg-b ok' + (opts.danger ? '' : ' blue');
+      m.classList.add('show');
+      function done(v) {
+        m.classList.remove('show');
+        ok.onclick = null; cancel.onclick = null; inp.onkeydown = null;
+        resolve(v);
+      }
+      ok.onclick = function () { done(opts.input ? inp.value : true); };
+      cancel.onclick = function () { done(opts.input ? null : false); };
+      inp.onkeydown = function (e) { if (e.key === 'Enter') done(inp.value); };
+      if (opts.input) setTimeout(function(){ try { inp.focus(); } catch (e) {} }, 80);
+    });
+  }
+
   async function api(url, method, body) {
     const opt = { method: method || 'GET', credentials: 'same-origin', headers: {} };
     if (body) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
@@ -158,7 +212,6 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
     }
   }
 
-  /* ---- 登录门 ---- */
   window.doLogin = async function () {
     const email = $('em').value.trim(), pw = $('pw').value;
     if (!email || !pw) { $('err').textContent = '请输入账号和密码'; return; }
@@ -173,9 +226,9 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
     location.href = BASE + '/login' + (window.__SCQS__ || '');
   };
 
-  /* ---- 卡密管理 ---- */
   const licFmtT = ts => { const d = new Date(ts * 1000); const p2 = n => String(n).padStart(2, '0');
     return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); };
+  const groupDev = dev => (String(dev).match(/.{1,4}/g) || [String(dev)]).join('-');
 
   async function loadCards() {
     const { ok, j } = await api('/api/issuer/info');
@@ -192,27 +245,46 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
     $('cDur').textContent = dur;
     $('cRev').textContent = rev;
     $('licEmpty').style.display = items.length ? 'none' : 'block';
-    $('licTableBox').style.display = items.length ? 'block' : 'none';
-    const body = $('licBody');
-    body.innerHTML = '';
+    const list = $('licList');
+    list.innerHTML = '';
     for (const it of items) {
-      const tr = document.createElement('tr');
-      if (it.revoked) tr.className = 'rev';
-      const td = (text, plain) => { const c = document.createElement('td'); if (plain) c.className = 'plain'; c.textContent = text; return c; };
-      tr.append(td(it.seq), td(licFmtT(it.t)), td(it.dev),
-                td(it.dur > 0 ? it.dur + ' 天' : '永久'), td(it.note || '—', true));
-      const st = document.createElement('td');
-      st.innerHTML = it.revoked ? '<span class="lic-badge rev">已撤销</span>' : '<span class="lic-badge">有效</span>';
-      const op = document.createElement('td'); op.className = 'ops';
-      const bc = document.createElement('button'); bc.className = 'lic-btn'; bc.textContent = '复制';
+      const rec = document.createElement('div');
+      rec.className = 'rec' + (it.revoked ? ' rev' : '');
+
+      // 行 1：序号 · 日期 · 状态 · 按钮
+      const top = document.createElement('div');
+      top.className = 'rec-top';
+      const seq = document.createElement('span');
+      seq.className = 'rec-seq'; seq.textContent = '#' + it.seq;
+      const date = document.createElement('span');
+      date.className = 'rec-date'; date.textContent = licFmtT(it.t);
+      const st = document.createElement('span');
+      st.className = 'badge ' + (it.revoked ? 'rev' : 'ok2');
+      st.textContent = it.revoked ? '已撤销' : '有效';
+      const sp = document.createElement('span');
+      sp.className = 'rec-sp';
+      const bc = document.createElement('button');
+      bc.className = 'btn-mini'; bc.textContent = '复制';
       bc.onclick = (function(card){ return function(){ doCopyText(card, this); }; })(it.card);
-      const br = document.createElement('button'); br.className = 'lic-btn danger'; br.style.marginLeft = '6px';
+      const br = document.createElement('button');
+      br.className = 'btn-mini danger'; br.style.marginLeft = '6px';
       br.textContent = it.revoked ? '已撤销' : '撤销';
       br.disabled = !!it.revoked;
       br.onclick = (function(item){ return function(){ doRevokeCard(item, this); }; })(it);
-      op.append(bc, br);
-      tr.append(st, op);
-      body.appendChild(tr);
+      top.append(seq, date, st, sp, bc, br);
+
+      // 行 2：设备码
+      const dev = document.createElement('div');
+      dev.className = 'rec-dev';
+      dev.textContent = groupDev(it.dev);
+
+      // 行 3：期限 · 备注
+      const sub = document.createElement('div');
+      sub.className = 'rec-sub';
+      sub.textContent = (it.dur > 0 ? it.dur + ' 天（激活起算）' : '永久有效') + (it.note ? ' · ' + it.note : '');
+
+      rec.append(top, dev, sub);
+      list.appendChild(rec);
     }
   }
 
@@ -235,7 +307,12 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
   }
 
   async function doRevokeCard(it, btn) {
-    if (!confirm('撤销序号 ' + it.seq + '（设备 ' + it.dev + '）的卡密？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。')) return;
+    const yes = await dialog({
+      title: '撤销卡密',
+      desc: '撤销序号 ' + it.seq + '（设备 ' + groupDev(it.dev) + '）？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。',
+      danger: true
+    });
+    if (!yes) return;
     btn.disabled = true;
     const { ok, j } = await api('/api/issuer/revoke', 'POST',
       { id: it.id, note: (it.note || '') + ' 设备' + it.dev });
@@ -248,14 +325,17 @@ input[type=text],input[type=password]{width:100%;padding:11px 12px;border-radius
   }
 
   async function promptLicToken(it) {
-    const token = prompt('撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）：');
+    const token = await dialog({
+      title: '配置 GitHub Token',
+      desc: '撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）。',
+      input: true, placeholder: 'ghp_ 开头'
+    });
     if (!token) { loadCards(); return; }
     const { ok } = await api('/api/issuer/token', 'POST', { token: token });
     if (ok) { toast('Token 已保存，请重试撤销', true); loadCards(); }
     else toast('Token 保存失败', false);
   }
 
-  /* ---- 启动：已有管理员会话就直接进面板 ---- */
   function boot(who) {
     $('loginCard').style.display = 'none';
     $('panel').style.display = 'block';
