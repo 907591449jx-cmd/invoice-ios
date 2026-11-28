@@ -51,7 +51,8 @@ struct HTTPResp {
 
 class LocalServer {
     private var listener: NWListener?
-    private let queue = DispatchQueue(label: "com.jiangfeng.jizhang.serve", qos: .userInitiated)
+    // 并发队列：大文件下载/转图不会阻塞状态轮询（串行时 UI 会假死）
+    private let queue = DispatchQueue(label: "com.jiangfeng.jizhang.serve", qos: .userInitiated, attributes: .concurrent)
     let router: InvoiceRouter
     let port: UInt16
 
