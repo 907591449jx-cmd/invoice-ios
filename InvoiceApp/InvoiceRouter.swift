@@ -87,6 +87,8 @@ class InvoiceRouter {
         if p == "/api/pdf2jpg" && req.method == "POST" { return pdf2jpgAPI(req) }
         if p.hasPrefix("/api/kunlun_zip") && req.method == "POST" { return kunlunZipAPI(req) }
         if p == "/api/library" && req.method == "GET" { return libraryList(email: email) }
+        if p == "/api/storage/info" && req.method == "GET" { return storageInfo() }
+        if p == "/api/storage/clear" && req.method == "POST" { return storageClear() }
         if p.hasPrefix("/api/library/delete/") && req.method == "POST" { return libraryDelete(String(p.dropFirst("/api/library/delete/".count)), email: email) }
         if p.hasPrefix("/api/library/zip/") && req.method == "GET" { return libraryZip(String(p.dropFirst("/api/library/zip/".count)), email: email) }
 
@@ -910,6 +912,36 @@ class InvoiceRouter {
         }
         if names.isEmpty { return "未识别购买方" }
         return names.count == 1 ? names[0] : "\(names.count)家购买方"
+    }
+
+    /// 本地下载目录占用：文件数 + 总字节数 + 历史条数
+    private func storageInfo() -> HTTPResp {
+        var files = 0
+        var bytes: Int64 = 0
+        if let en = fm.enumerator(at: work, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
+            for case let u as URL in en {
+                let v = try? u.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                if v?.isRegularFile == true {
+                    files += 1
+                    bytes += Int64(v?.fileSize ?? 0)
+                }
+            }
+        }
+        let libCount = (readJSON(libraryFile)?["items"] as? [[String: Any]])?.count ?? 0
+        return .json(["ok": true, "files": files, "bytes": bytes, "library": libCount])
+    }
+
+    /// 清理下载缓存：删 downloads 下所有发票文件与压缩包，并清空历史记录。
+    /// 不动 users.json / titles.json / sessions.json——账号和抬头库必须保留。
+    private func storageClear() -> HTTPResp {
+        var removed = 0
+        if let items = try? fm.contentsOfDirectory(at: work, includingPropertiesForKeys: nil) {
+            for u in items {
+                if (try? fm.removeItem(at: u)) != nil { removed += 1 }
+            }
+        }
+        writeJSON(libraryFile, ["items": [[String: Any]]()])
+        return .json(["ok": true, "removed": removed])
     }
 
     private func downloadAPI(_ token: String, email: String) -> HTTPResp {
