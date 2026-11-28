@@ -476,9 +476,9 @@ class InvoiceRouter {
     private func titles(_ req: HTTPReq) -> HTTPResp {
         let p = req.path
         if p == "/api/titles/check" && req.method == "POST" { return titlesCheck(req) }
-        guard let email = currentEmail(req), let key = findUserKey(email),
-              let me = users()[key] as? [String: Any], me["admin"] as? Bool == true else {
-            return .json(["ok": false, "error": "需要管理员权限"], status: 403)
+        // 抬头库是本机个人数据：任何登录身份都能用全功能，不做管理员区分
+        guard currentEmail(req) != nil else {
+            return .json(["ok": false, "error": "请先登录"], status: 401)
         }
         if p == "/api/titles/export" && req.method == "GET" { return titlesExport() }
         if p == "/api/titles/import" && req.method == "POST" { return titlesImport(req) }
