@@ -67,7 +67,7 @@ class InvoiceFetcher {
         }
         // 2) 无协议：短信里常见「请点击invoice.sinopec.com/xxxx」，补 https:// 再收
         // 用负向后顾代替 \b：中文紧贴字母时 \b 不成立，会从域名中间开始匹配丢前缀
-        let bare = "(?i)(?<![a-z0-9.\\\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\\\.)+[a-z]{2,10}/[^\\\\s<>\"'，。；）)]*)"
+        let bare = "(?i)(?<![a-z0-9.\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,10}/[^\\s<>\"'，。；）)]*)"
         if let re = try? NSRegularExpression(pattern: bare, options: []) {
             for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
                 if covered.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) { continue }
