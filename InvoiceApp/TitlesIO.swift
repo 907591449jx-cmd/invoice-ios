@@ -348,14 +348,14 @@ final class TitlesIO {
             guard dataStart + compSize <= bytes.count else { break }
             let name = String(bytes: bytes[nameStart..<(nameStart + nameLen)], encoding: .utf8) ?? ""
             var content = Data(bytes[dataStart..<(dataStart + compSize)])
-            if method == 8, let inflated = inflate(content) { content = inflated }
+            if method == 8, let inflated = inflateData(content) { content = inflated }
             if !name.isEmpty { out[name] = content }
             pos = dataStart + compSize
         }
         return out.isEmpty ? nil : out
     }
 
-    private static func inflate(_ data: Data) -> Data? {
+    private static func inflateData(_ data: Data) -> Data? {
         var input = [UInt8](data)
         var out = [UInt8](repeating: 0, count: max(data.count * 12, 8192))
         var stream = z_stream()
