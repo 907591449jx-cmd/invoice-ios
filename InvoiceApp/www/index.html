@@ -40,6 +40,13 @@ body{padding-bottom:calc(104px + var(--safe-bottom))}
   color:var(--glass-ink);display:none;
 }
 .user-menu.show{display:block}
+/* 试用期提示条：只在试用中显示，已激活自动隐藏 */
+.trial-bar{display:none;align-items:center;justify-content:center;gap:10px;
+  padding:9px 14px;margin:0 16px 10px;border-radius:var(--r-pill);
+  background:var(--orange-soft);border:1px solid rgba(255,149,0,.28);
+  color:var(--orange);font-size:13px;font-weight:600;cursor:pointer}
+.trial-bar b{font-weight:700;text-decoration:underline}
+.trial-bar.show{display:flex}
 /* 缓存管理弹窗 */
 .cm-mask{position:fixed;inset:0;z-index:300;background:rgba(10,20,32,.34);
   -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
@@ -364,6 +371,11 @@ body.is-busy .btn-action::after{display:none}
   </div>
 </header>
 
+<div class="trial-bar" id="trialBar" onclick="location.href='{{ base }}/activate{{ qs }}'">
+  <span id="trialText">试用中</span>
+  <b>去激活</b>
+</div>
+
 <div class="main">
   <div class="tip-bar">
     已适配：<b>中石油</b><i class="tip-sep">·</i><b>中石化</b><i class="tip-sep">·</i><b>诺诺</b><i class="tip-sep">·</i><b>其他直链</b>
@@ -447,6 +459,21 @@ body.is-busy .btn-action::after{display:none}
   const SC = p => BASE + p + (window.__SCQS__ || '');
   // 后端返回 402 = 需要激活：提示并跳到激活页（只跳一次，避免循环）
   let __licJump = false;
+  // 试用期提示条：只在试用中显示
+  window.__loadLicense = async () => {
+    try {
+      const r = await fetch(SC('/api/license/info'), { credentials: 'same-origin' });
+      const j = await r.json();
+      const bar = $('trialBar');
+      if (!bar) return;
+      if (j.activated) { bar.classList.remove('show'); return; }
+      if (j.trial_days_left > 0) {
+        $('trialText').textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
+        bar.classList.add('show');
+      }
+    } catch (e) { /* 读不到就不显示，不影响主流程 */ }
+  };
+
   window.__needLicense = async (r, j) => {
     if (r.status !== 402) return false;
     const msg = (j && j.error) || '需要激活后才能使用';
@@ -1961,6 +1988,7 @@ body.is-busy .btn-action::after{display:none}
   updateStat({total:0,ok:0,fail:0,amount:0});
   syncPh();
   log('粘贴发票链接后点“开始处理” · ' + BUILD, 'info');
+  window.__loadLicense();
   log('批量下载工具 by 江枫 JiangFeng08A', 'sign');
 })();
 </script>
