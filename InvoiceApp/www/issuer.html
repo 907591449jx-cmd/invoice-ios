@@ -14,9 +14,9 @@
 <link rel="icon" href="{{ base }}/icon-192.png{{ qs }}{{ '&' if qs else '?' }}v=6">
 <title>卡密签发 · 电票通</title>
 <style>
-body{padding:16px 16px 40px}
-/* 顶部浮动提示：长页面里反馈必须在视口内可见，否则点了像没反应 */
-#toast{position:fixed;top:14px;left:16px;right:16px;z-index:900;
+.iss-wrap{max-width:640px;margin:0 auto;padding:14px 14px 40px}
+/* 顶部浮动提示：必须在状态栏以下（safe-area），否则被灵动岛挡住像没反应 */
+#toast{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:16px;right:16px;z-index:900;
   max-width:560px;margin:0 auto;padding:11px 14px;border-radius:12px;
   font-size:13px;font-weight:600;text-align:center;line-height:1.6;
   opacity:0;transform:translateY(-8px);transition:all .22s;pointer-events:none;
@@ -24,29 +24,27 @@ body{padding:16px 16px 40px}
 #toast.show{opacity:1;transform:translateY(0)}
 #toast.ok{background:var(--green-soft);color:var(--green);border:1px solid rgba(52,199,89,.3)}
 #toast.err{background:var(--red-soft);color:var(--red);border:1px solid rgba(255,59,48,.3)}
-.top{display:flex;align-items:center;gap:10px;margin-bottom:2px}
-.back{flex:none;width:34px;height:34px;border-radius:50%;border:1px solid var(--track-line);
-  background:var(--soft-bg);color:var(--ink-2);font-size:17px;line-height:1;
-  display:flex;align-items:center;justify-content:center;margin:0;padding:0}
-h1{font-size:20px;font-weight:650;letter-spacing:-.2px;display:flex;align-items:center;gap:8px}
-.sub{font-size:12.5px;color:var(--ink-3);margin:6px 0 16px;line-height:1.7}
 .card{background:var(--glass-solid);border:1px solid var(--glass-line);border-radius:var(--r-md);
-  padding:16px 15px;margin-bottom:14px;box-shadow:var(--glass-shadow), inset 0 1px 0 var(--glass-hi);
-  color:var(--glass-ink)}
-.card h2{font-size:15px;font-weight:650;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+  padding:15px;margin-bottom:13px;box-shadow:var(--glass-shadow), inset 0 1px 0 var(--glass-hi);color:var(--glass-ink)}
+.card h2{font-size:15px;font-weight:650;margin-bottom:11px;display:flex;align-items:center;gap:8px}
 .badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:20px;flex:none}
 .badge.ok{background:var(--green-soft);color:var(--green)}
 .badge.no{background:var(--red-soft);color:var(--red)}
-label{font-size:13px;color:var(--ink-2);display:block;margin:12px 0 6px}
-input[type=text],input[type=password],textarea,select{width:100%;padding:11px 12px;border-radius:var(--r-sm);
+.badge.rev{background:var(--red-soft);color:var(--red)}
+.badge.ok2{background:var(--green-soft);color:var(--green)}
+label{font-size:13px;color:var(--ink-2);display:block;margin:11px 0 6px}
+input[type=text],textarea,select{width:100%;padding:11px 12px;border-radius:var(--r-sm);
   font-size:15px;border:1px solid var(--track-line);background:var(--soft-bg);color:var(--ink);outline:none}
 textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;min-height:64px;
   resize:vertical;word-break:break-all}
-.btn{width:100%;margin-top:14px;height:44px;border-radius:var(--r-pill);font-size:14.5px;font-weight:600;
+.btn{width:100%;height:44px;margin-top:13px;border-radius:var(--r-pill);font-size:14.5px;font-weight:600;
   border:none;background:var(--accent-fill);color:var(--accent-ink)}
 .btn[disabled]{opacity:.45}
-.btn-mini{padding:6px 11px;font-size:12px;border-radius:var(--r-sm);font-weight:600;
-  background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line);width:auto}
+.btn-ghost{width:100%;height:44px;margin-top:9px;border-radius:var(--r-pill);font-size:14.5px;font-weight:600;
+  background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line)}
+.btn-mini{display:inline-block;padding:8px 14px;font-size:12.5px;border-radius:10px;font-weight:600;
+  background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line);width:auto;margin:0;
+  min-width:60px;text-align:center}
 .btn-mini.danger{color:var(--red);border-color:rgba(255,59,48,.24)}
 .hint{font-size:12px;color:var(--ink-3);margin-top:8px;line-height:1.7}
 .keys{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:var(--ink-2);
@@ -55,85 +53,88 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
 .result{display:none}
 .result.show{display:block}
 .cardcode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.7;
-  word-break:break-all;user-select:all;background:var(--soft-bg);border:1px solid var(--track-line);
-  border-radius:var(--r-sm);padding:11px;color:var(--ink)}
+  word-break:break-all;-webkit-user-select:all;user-select:all;background:var(--soft-bg);
+  border:1px solid var(--track-line);border-radius:var(--r-sm);padding:11px;color:var(--ink)}
 .meta{font-size:12px;color:var(--ink-3);margin-top:8px}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th{color:var(--ink-3);font-weight:600;text-align:left;padding:6px 5px;border-bottom:1px solid var(--hair)}
-td{padding:7px 5px;border-bottom:1px solid var(--hair);color:var(--ink-2);
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
-td.plain{font-family:inherit}
-.empty{font-size:13px;color:var(--ink-3);text-align:center;padding:14px 0}
-.row{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
-.msg{display:none;font-size:12.5px;border-radius:var(--r-sm);padding:9px 12px;margin-top:10px;line-height:1.7}
-.msg.show{display:block}
-.msg.err{background:var(--red-soft);color:var(--red)}
-.msg.ok{background:var(--green-soft);color:var(--green)}
+.lic-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.lic-table th{color:var(--ink-3);font-weight:600;text-align:left;padding:8px 6px;
+  border-bottom:1px solid var(--hair);white-space:nowrap}
+.lic-table td{padding:9px 6px;border-bottom:1px solid var(--hair);color:var(--ink-2);
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;vertical-align:middle}
+.lic-table td.plain{font-family:inherit}
+.lic-table td.ops{white-space:nowrap}
+.lic-table tr.rev{opacity:.55}
+.lic-empty{font-size:13px;color:var(--ink-3);text-align:center;padding:14px 0}
 </style>
 </head>
 <body>
-<div id="toast"></div>
-<div class="top">
-  <button class="back" id="btnBack" title="返回">‹</button>
-  <h1>卡密签发</h1>
-</div>
-<div class="sub">生成绑定设备码的授权卡密 · 私钥存在本机安全区（Keychain），不离开这台手机</div>
-
-<div class="card" id="keyCard">
-  <h2><span id="keyBadge" class="badge no">未配置</span>私钥</h2>
-  <div id="keyEmpty">
-    <div class="hint">把电脑上 tools\keys\private.key 里的 hex 粘贴到这里（长按输入框可粘贴）。导入后存在本机安全区。</div>
-    <textarea id="keyText" placeholder="64 个 hex 字符" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
-    <button class="btn" id="btnImport">导入私钥</button>
+<header class="header">
+  <div class="header-inner">
+    <svg viewBox="0 0 24 24"><path d="M3 6.5h18M3 6.5v12.2a1.8 1.8 0 0 0 1.8 1.8h14.4a1.8 1.8 0 0 0 1.8-1.8V6.5M3 6.5l2.3-2.7h13.4L21 6.5M12 10.2v6M9.2 13h5.6"/></svg>
+    <h1>卡密签发</h1>
   </div>
-  <div id="keyLoaded" style="display:none">
-    <div class="keys" id="pubView"></div>
-    <div class="row">
-      <button class="btn-mini danger" id="btnForget">清除私钥</button>
+  <div class="hacts">
+    <a class="hbtn" href="{{ base }}/{{ qs }}">返回</a>
+  </div>
+</header>
+
+<div id="toast"></div>
+
+<div class="iss-wrap">
+  <div class="card" id="keyCard">
+    <h2><span id="keyBadge" class="badge no">未配置</span>私钥</h2>
+    <div id="keyEmpty">
+      <div class="hint">把 tools\keys\private.key 里的 hex 粘贴到这里（长按可粘贴）。导入后存在本机安全区。</div>
+      <textarea id="keyText" placeholder="64 个 hex 字符" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+      <button class="btn" id="btnImport" onclick="doImportKey()">导入私钥</button>
+    </div>
+    <div id="keyLoaded" style="display:none">
+      <div class="keys" id="pubView"></div>
+      <div style="margin-top:12px">
+        <button class="btn-mini danger" onclick="doForgetKey()">清除私钥</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>签发卡密</h2>
+    <label>设备码</label>
+    <input type="text" id="dev" placeholder="用户从激活页复制的分组码" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <label>有效期</label>
+    <select id="dur" onchange="onDurChange()">
+      <option value="0" selected>永久有效</option>
+      <option value="30">30 天（自激活日起算）</option>
+      <option value="90">90 天（自激活日起算）</option>
+      <option value="180">180 天（自激活日起算）</option>
+      <option value="365">365 天（自激活日起算）</option>
+      <option value="custom">自定义天数…</option>
+    </select>
+    <input type="text" id="durCustom" placeholder="填天数，如 7" inputmode="numeric" style="display:none;margin-top:8px">
+    <label>备注（可选）</label>
+    <input type="text" id="note" placeholder="如：张三 / 11-28 付款">
+    <button class="btn" id="btnGo" onclick="doIssue()">生成卡密</button>
+    <div class="hint">设备码写法随意：大小写、空格、连字符都会自动归一化。同一设备重复签发只是等效副本，不增加权限。</div>
+  </div>
+
+  <div class="card result" id="resultCard">
+    <h2>卡密已生成 <span class="badge ok" id="durBadge">永久有效</span></h2>
+    <div class="cardcode" id="cardCode"></div>
+    <div class="meta" id="cardMeta"></div>
+    <button class="btn" onclick="doCopyCard(this)">复制卡密</button>
+    <button class="btn-ghost" onclick="doBack()">完成，返回</button>
+  </div>
+
+  <div class="card">
+    <h2>签发记录 <span class="badge ok" id="logCount">0</span></h2>
+    <div id="logEmpty" class="lic-empty">还没有签发记录</div>
+    <div id="logTableBox" style="display:none">
+      <table class="lic-table">
+        <thead><tr><th>序号</th><th>时间</th><th>设备码</th><th>期限</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
     </div>
   </div>
 </div>
-
-<div class="card">
-  <h2>签发卡密</h2>
-  <label>设备码</label>
-  <input type="text" id="dev" placeholder="用户从激活页复制的分组码" autocapitalize="off" autocorrect="off" spellcheck="false">
-  <label>有效期</label>
-  <select id="dur">
-    <option value="0" selected>永久有效</option>
-    <option value="30">30 天（自激活日起算）</option>
-    <option value="90">90 天（自激活日起算）</option>
-    <option value="180">180 天（自激活日起算）</option>
-    <option value="365">365 天（自激活日起算）</option>
-    <option value="custom">自定义天数…</option>
-  </select>
-  <input type="text" id="durCustom" placeholder="填天数，如 7" inputmode="numeric" style="display:none;margin-top:8px">
-  <label>备注（可选）</label>
-  <input type="text" id="note" placeholder="如：张三 / 11-28 付款">
-  <button class="btn" id="btnGo">生成卡密</button>
-  <div class="hint">设备码写法随意：大小写、空格、连字符都会自动归一化。同一设备重复签发只是等效副本，不增加权限。</div>
-</div>
-
-<div class="card result" id="resultCard">
-  <h2>卡密已生成 <span class="badge ok" id="durBadge">永久有效</span></h2>
-  <div class="cardcode" id="cardCode"></div>
-  <div class="meta" id="cardMeta"></div>
-  <button class="btn" id="btnCopy">复制卡密</button>
-  <button class="btn" id="btnDone" style="background:var(--soft-bg);color:var(--ink-2);border:1px solid var(--track-line)">完成，返回</button>
-</div>
-
-<div class="card">
-  <h2>签发记录 <span class="badge ok" id="logCount">0</span></h2>
-  <div id="logEmpty" class="empty">还没有签发记录</div>
-  <div id="logTable" style="display:none">
-    <table>
-      <thead><tr><th>序号</th><th>时间</th><th>设备码</th><th>期限</th><th>操作</th></tr></thead>
-      <tbody id="logBody"></tbody>
-    </table>
-  </div>
-</div>
-
-<div class="msg" id="msg"></div>
 
 <script>
   window.__SCQS__ = "{{ qs }}";
@@ -147,22 +148,8 @@ td.plain{font-family:inherit}
     t.textContent = text;
     t.className = 'show ' + (ok ? 'ok' : 'err');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.className = ''; }, 3200);
+    toastTimer = setTimeout(function(){ t.className = ''; }, 3200);
   }
-  function showMsg(text, ok) {
-    toast(text, ok);                       // 视口内必见
-    const m = $('msg');
-    m.className = 'msg show ' + (ok ? 'ok' : 'err');
-    m.textContent = text;                  // 底部也保留一份
-  }
-  function hideMsg() { $('msg').className = 'msg'; }
-
-  function goBack() {
-    if (history.length > 1) history.back();
-    else location.href = BASE + '/' + (window.__SCQS__ || '');
-  }
-  $('btnBack').onclick = goBack;
-  $('btnDone').onclick = goBack;
 
   async function api(path, body) {
     const opt = { method: body ? 'POST' : 'GET', credentials: 'same-origin', headers: {} };
@@ -179,62 +166,74 @@ td.plain{font-family:inherit}
     $('keyLoaded').style.display = has ? 'block' : 'none';
     $('btnGo').disabled = !has;
     if (has) $('pubView').innerHTML = '公钥：<br>' + (j.public_key || '');
-    $('logCount').textContent = (j.items || []).length;
-    $('logEmpty').style.display = (j.items || []).length ? 'none' : 'block';
-    $('logTable').style.display = (j.items || []).length ? 'block' : 'none';
-    const body = $('logBody'); body.innerHTML = '';
-    for (const it of (j.items || [])) {
+    const items = j.items || [];
+    $('logCount').textContent = items.length;
+    $('logEmpty').style.display = items.length ? 'none' : 'block';
+    $('logTableBox').style.display = items.length ? 'block' : 'none';
+    const body = $('logBody');
+    body.innerHTML = '';
+    for (const it of items) {
       const tr = document.createElement('tr');
-      if (it.revoked) tr.style.opacity = '.55';
-      const t = new Date(it.t * 1000);
+      if (it.revoked) tr.className = 'rev';
+      const d = new Date(it.t * 1000);
       const p2 = n => String(n).padStart(2, '0');
-      const td = (text, plain) => { const c = document.createElement('td'); if (plain) c.className = 'plain'; c.textContent = text; return c; };
-      tr.append(td(it.seq), td(t.getFullYear() + '-' + p2(t.getMonth()+1) + '-' + p2(t.getDate())), td(it.dev),
-                td(it.dur > 0 ? it.dur + ' 天' : '永久'));
-      const op = document.createElement('td');
+      function td(text, plain) { const c = document.createElement('td'); if (plain) c.className = 'plain'; c.textContent = text; return c; }
+      tr.appendChild(td(it.seq));
+      tr.appendChild(td(d.getFullYear() + '-' + p2(d.getMonth()+1) + '-' + p2(d.getDate())));
+      tr.appendChild(td(it.dev));
+      tr.appendChild(td(it.dur > 0 ? it.dur + ' 天' : '永久'));
+      const st = document.createElement('td');
+      st.innerHTML = it.revoked ? '<span class="badge rev">已撤销</span>' : '<span class="badge ok2">有效</span>';
+      tr.appendChild(st);
+      const op = document.createElement('td'); op.className = 'ops';
       const bc = document.createElement('button'); bc.className = 'btn-mini'; bc.textContent = '复制';
-      bc.onclick = () => { navigator.clipboard.writeText(it.card).then(() => { bc.textContent = '已复制'; setTimeout(() => bc.textContent = '复制', 1200); }); };
-      const br = document.createElement('button'); br.className = 'btn-mini danger'; br.style.marginLeft = '5px';
+      bc.onclick = (function(card){ return function(){ doCopyText(card, this); }; })(it.card);
+      const br = document.createElement('button'); br.className = 'btn-mini danger'; br.style.marginLeft = '6px';
       br.textContent = it.revoked ? '已撤销' : '撤销';
       br.disabled = !!it.revoked;
-      br.onclick = () => doRevoke(it, br);
-      op.append(bc, br);
+      br.onclick = (function(item){ return function(){ doRevoke(item, this); }; })(it);
+      op.appendChild(bc); op.appendChild(br);
       tr.appendChild(op);
       body.appendChild(tr);
     }
   }
 
   async function load() {
-    try { renderInfo(await api('/api/issuer/info')); } catch (e) { showMsg('读取失败：' + e.message, false); }
+    try { renderInfo(await api('/api/issuer/info')); } catch (e) { toast('读取失败：' + e.message, false); }
   }
 
-  // 导入私钥
-  $('btnImport').onclick = async () => {
-    hideMsg();
-    const btn = $('btnImport'); btn.disabled = true; btn.textContent = '校验中…';
+  /* ---- 操作全部挂 window，供内联 onclick 调用（不依赖脚本尾部绑定顺序） ---- */
+  window.doBack = function () {
+    if (history.length > 1) history.back();
+    else location.href = BASE + '/' + (window.__SCQS__ || '');
+  };
+
+  window.doImportKey = async function () {
+    const btn = $('btnImport');
+    btn.disabled = true;
     try {
       const j = await api('/api/issuer/import', { key: $('keyText').value });
       if (j.ok) {
-        showMsg('私钥已导入（存本机安全区）', true);
+        toast('私钥已导入（存本机安全区）', true);
         $('keyText').value = '';
-        renderInfo(j.__info || await api('/api/issuer/info'));
-      } else showMsg(j.error || '导入失败', false);
-    } catch (e) { showMsg('导入失败：' + e.message, false); }
-    btn.disabled = false; btn.textContent = '导入私钥';
+        renderInfo(await api('/api/issuer/info'));
+      } else toast(j.error || '导入失败', false);
+    } catch (e) { toast('导入失败：' + e.message, false); }
+    btn.disabled = false;
   };
 
-  // 清除私钥
-  $('btnForget').onclick = async () => {
+  window.doForgetKey = async function () {
     if (!confirm('清除私钥后本机无法再签发（已发的卡密仍有效）。\n如需恢复，重新导入即可。确定清除？')) return;
     try {
       await api('/api/issuer/forget', {});
-      showMsg('私钥已清除', true);
+      toast('私钥已清除', true);
       load();
-    } catch (e) { showMsg('清除失败：' + e.message, false); }
+    } catch (e) { toast('清除失败：' + e.message, false); }
   };
 
-  // 有效期联动
-  $('dur').onchange = () => { $('durCustom').style.display = $('dur').value === 'custom' ? 'block' : 'none'; };
+  window.onDurChange = function () {
+    $('durCustom').style.display = $('dur').value === 'custom' ? 'block' : 'none';
+  };
   function chosenDur() {
     const v = $('dur').value;
     if (v === '0') return 0;
@@ -242,16 +241,14 @@ td.plain{font-family:inherit}
     return (n > 0 && n <= 3650) ? n : -1;
   }
 
-  // 签发
-  $('btnGo').onclick = async () => {
-    hideMsg();
+  window.doIssue = async function () {
     const dev = $('dev').value.trim();
-    if (!dev) { showMsg('请输入设备码', false); return; }
+    if (!dev) { toast('请输入设备码', false); return; }
     const dur = chosenDur();
-    if (dur < 0) { showMsg('有效期天数无效（1 ~ 3650）', false); return; }
+    if (dur < 0) { toast('有效期天数无效（1 ~ 3650）', false); return; }
     const btn = $('btnGo'); btn.disabled = true; btn.textContent = '签名中…';
     try {
-      const j = await api('/api/issuer/issue', { dev, days: dur, note: $('note').value.trim() });
+      const j = await api('/api/issuer/issue', { dev: dev, days: dur, note: $('note').value.trim() });
       if (j.ok) {
         const r = j.result;
         $('durBadge').textContent = r.dur > 0 ? r.dur + ' 天卡' : '永久有效';
@@ -261,41 +258,50 @@ td.plain{font-family:inherit}
         $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         $('dev').value = ''; $('note').value = '';
         load();
-      } else showMsg(j.error || '签发失败', false);
-    } catch (e) { showMsg('签发失败：' + e.message, false); }
+      } else toast(j.error || '签发失败', false);
+    } catch (e) { toast('签发失败：' + e.message, false); }
     btn.disabled = false; btn.textContent = '生成卡密';
   };
 
-  // 复制
-  $('btnCopy').onclick = () => {
-    navigator.clipboard.writeText($('cardCode').textContent).then(() => {
-      $('btnCopy').textContent = '已复制 ✓';
-      setTimeout(() => $('btnCopy').textContent = '复制卡密', 1400);
-    });
-  };
+  function doCopyText(text, btn) {
+    const done = function () {
+      const old = btn.textContent;
+      btn.textContent = '已复制';
+      setTimeout(function(){ btn.textContent = old; }, 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function(){ fallbackCopy(text, done); });
+    } else fallbackCopy(text, done);
+  }
+  function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    ta.remove();
+  }
+  window.doCopyCard = function (btn) { doCopyText($('cardCode').textContent, btn); };
 
-  // 撤销
   async function doRevoke(it, btn) {
     if (!confirm('撤销序号 ' + it.seq + '（设备 ' + it.dev + '）的卡密？\n\n该手机的授权会在它下次打开 App 时失效（无法实时掐断）。')) return;
     btn.disabled = true;
     try {
       const j = await api('/api/issuer/revoke', { id: it.id, note: (it.note || '') + ' 设备' + it.dev });
-      if (j.ok) {
-        showMsg(j.message || '已撤销', true);
-        load();
-      } else {
-        showMsg(j.error || '撤销失败', false);
+      if (j.ok) { toast(j.message || '已撤销', true); load(); }
+      else {
         btn.disabled = false;
-        if ((j.error || '').indexOf('Token') >= 0) promptGitHubToken();
+        if ((j.error || '').indexOf('Token') >= 0) return promptGitHubToken(it);
+        toast(j.error || '撤销失败', false);
       }
-    } catch (e) { showMsg('撤销失败：' + e.message, false); btn.disabled = false; }
+    } catch (e) { btn.disabled = false; toast('撤销失败：' + e.message, false); }
   }
 
-  async function promptGitHubToken() {
+  async function promptGitHubToken(it) {
     const token = prompt('撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）：');
-    if (!token) return;
+    if (!token) { load(); return; }
     await api('/api/issuer/token', { token });
-    showMsg('Token 已保存，请重试撤销', true);
+    toast('Token 已保存，请重试撤销', true);
+    load();
   }
 
   load();
