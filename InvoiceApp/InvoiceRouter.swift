@@ -111,7 +111,7 @@ class InvoiceRouter {
         let clean = p.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !clean.contains("..") else { return HTTPResp(status: 404) }
         let file = www.appendingPathComponent(clean)
-        guard fm.fileExists(atPath: file.path), let data = try? Data(contentsOf: file) else {
+        guard fm.fileExists(atPath: file.path), var data = try? Data(contentsOf: file) else {
             return HTTPResp(status: 404)
         }
         let ext = file.pathExtension.lowercased()
@@ -126,7 +126,72 @@ class InvoiceRouter {
         case "webmanifest": type = "application/manifest+json"
         default: type = "application/octet-stream"
         }
+        // 页面是 Flask 模板，本地服务代替 Jinja2 渲染这几处变量
+        if ext == "html", let src = String(data: data, encoding: .utf8) {
+            let rendered = renderTemplate(src, headers: headers)
+            if let d = rendered.data(using: .utf8) { data = d }
+        }
         return .data(data, type: type, extra: ["Cache-Control": ext == "png" ? "public, max-age=604800" : "no-store"])
+    }
+
+    /// 把 templates/*.html 里的 Jinja2 占位符换成实际值（模拟 Flask 的渲染）
+    private func renderTemplate(_ src: String, headers: [String: String]) -> String {
+        var out = src
+        let email = cookieEmail(headers) ?? ""
+        let isAdmin: Bool = {
+            guard !email.isEmpty, let key = findUserKey(email),
+                  let rec = users()[key] as? [String: Any] else { return false }
+            return rec["admin"] as? Bool == true
+        }()
+        // 先处理 {% if is_admin %}...{% else %}...{% endif %}（titles.html 有两处）
+        out = resolveIfBlocks(out, isAdmin: isAdmin)
+        // base 为空（本地服务根路径就是 /）
+        out = out.replacingOccurrences(of: "{{ base }}", with: "")
+        // qs 为空
+        out = out.replacingOccurrences(of: "{{ qs }}", with: "")
+        out = out.replacingOccurrences(of: "{{ '&' if qs else '?' }}", with: "?")
+        // build 版本号
+        out = out.replacingOccurrences(of: "{{ build }}", with: "v2.4.1")
+        // 当前登录用户
+        out = out.replacingOccurrences(of: "{{ email }}", with: email)
+        // 首屏直出数据：本地交给前端请求 /api
+        out = out.replacingOccurrences(of: "{{ (who or '')|tojson }}", with: "null")
+        out = out.replacingOccurrences(of: "{{ (init_users|tojson) if init_users else 'null' }}", with: "null")
+        out = out.replacingOccurrences(of: "{{ (init|tojson) if init else 'null' }}", with: "null")
+        return out
+    }
+
+    /// 解析 {% if is_admin %}A{% else %}B{% endif %}，按 isAdmin 保留一个分支
+    private func resolveIfBlocks(_ src: String, isAdmin: Bool) -> String {
+        let pattern = "\\{%\\s*if\\s+is_admin\\s*%\\}([\\s\\S]*?)\\{%\\s*else\\s*%\\}([\\s\\S]*?)\\{%\\s*endif\\s*%\\}"
+        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return src }
+        var result = src
+        // 从后往前替换，避免 range 位移
+        let matches = re.matches(in: result, range: NSRange(location: 0, length: (result as NSString).length))
+        for m in matches.reversed() {
+            let ns = result as NSString
+            guard m.numberOfRanges >= 3 else { continue }
+            let chosen = isAdmin ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 2))
+            result = ns.replacingCharacters(in: m.range, with: chosen)
+        }
+        // 兼容只有 if 没有 else 的写法
+        let simple = "\\{%\\s*if\\s+is_admin\\s*%\\}([\\s\\S]*?)\\{%\\s*endif\\s*%\\}"
+        if let re2 = try? NSRegularExpression(pattern: simple, options: []) {
+            let ms = re2.matches(in: result, range: NSRange(location: 0, length: (result as NSString).length))
+            for m in ms.reversed() {
+                let ns = result as NSString
+                guard m.numberOfRanges >= 2 else { continue }
+                let body = isAdmin ? ns.substring(with: m.range(at: 1)) : ""
+                result = ns.replacingCharacters(in: m.range, with: body)
+            }
+        }
+        return result
+    }
+
+    /// 从请求头里的 Cookie 取当前登录邮箱（渲染模板用）
+    private func cookieEmail(_ headers: [String: String]) -> String? {
+        guard let c = headers["cookie"], let sid = sidFromCookie(c) else { return nil }
+        return sessions()[sid] as? String
     }
 
     // MARK: - 账号
