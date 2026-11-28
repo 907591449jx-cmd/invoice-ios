@@ -227,17 +227,15 @@ class InvoiceFetcher {
         let mapping: [(String, String)] = [("pdf", "url"), ("ofd", "ofdDownloadUrl"), ("xml", "xmlUrl"), ("jpg", "imgUrl")]
         for (fmt, key) in mapping {
             guard let fu = iv[key] as? String, !fu.isEmpty else { continue }
-            if fmt == "xml" || (meta["tax_id"] as? String ?? "").isEmpty {
-                if let xd = downloadBytes(fu), let text = String(data: xd, encoding: .utf8) {
-                    let info = parseXML(text)
-                    if (meta["tax_id"] as? String ?? "").isEmpty, let t = info["tax_id"] as? String, !t.isEmpty {
-                        meta["tax_id"] = t
-                    }
-                    if meta["amount"] == nil, let a = info["amount"] { meta["amount"] = a }
-                    if (meta["buyer"] as? String ?? "").isEmpty, let b = info["buyer"] as? String { meta["buyer"] = b }
-                    if !metaOnly { files.append(InvoiceFile(fmt: fmt, url: fu, data: xd)) }
+            if fmt == "xml" {
+                // XML 要下载：既补购买方税号，本身也是要落盘的文件
+                guard let xd = downloadBytes(fu) else { continue }
+                if let text = String(data: xd, encoding: .utf8) {
+                    mergeMeta(&meta, parseXML(text))
                 }
+                if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: fu, data: xd)) }
             } else if !metaOnly {
+                // PDF / OFD / JPG 延迟到落盘时下载，解析阶段不占内存
                 files.append(InvoiceFile(fmt: fmt, url: fu, data: nil))
             }
         }
@@ -303,6 +301,18 @@ class InvoiceFetcher {
             return nil
         }
         return nil
+    }
+
+    /// 用解析结果补全 meta：只在原值为空 / NSNull 时填充，不覆盖接口给的准确值
+    private func mergeMeta(_ meta: inout [String: Any], _ info: [String: Any]) {
+        for (k, v) in info {
+            if v is NSNull { continue }
+            if let str = v as? String, str.isEmpty { continue }
+            let cur = meta[k]
+            if cur == nil || cur is NSNull || (cur as? String ?? "").isEmpty {
+                meta[k] = v
+            }
+        }
     }
 
     // MARK: - 昆仑
@@ -378,7 +388,10 @@ class InvoiceFetcher {
         let box = DataBox()
         let dlGrp = DispatchGroup()
         let dlSem = DispatchSemaphore(value: 1)
-        let targets: [(String, String)] = [("xml", base + ".xml" + querySuffix), ("pdf", base + ".pdf" + querySuffix), ("ofd", base + ".ofd" + querySuffix)]
+        // 合计只要元数据：XML 有金额/购买方，PDF 作文本兜底；OFD 对取数无用，跳过
+        let targets: [(String, String)] = metaOnly
+            ? [("xml", base + ".xml" + querySuffix), ("pdf", base + ".pdf" + querySuffix)]
+            : [("xml", base + ".xml" + querySuffix), ("pdf", base + ".pdf" + querySuffix), ("ofd", base + ".ofd" + querySuffix)]
         for (fmt, u) in targets {
             dlSem.wait(); dlGrp.enter()
             DispatchQueue.global(qos: .userInitiated).async {
