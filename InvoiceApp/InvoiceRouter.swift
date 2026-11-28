@@ -1,0 +1,622 @@
+import Foundation
+import CommonCrypto
+import Security
+
+class InvoiceRouter {
+    private let fm = FileManager.default
+    private let docs: URL
+    private let seed: URL
+    private let www: URL
+    private let work: URL
+    private let usersFile: URL
+    private let titlesFile: URL
+    private let sessionsFile: URL
+    private let libraryFile: URL
+
+    private let fetcher: InvoiceFetcher
+    private var jobs: [String: Job] = [:]
+    private let jobLock = NSLock()
+
+    struct Job {
+        var kind: String
+        var owner: String
+        var state: String = "queued"
+        var progress: [String: Any] = [:]
+        var result: [String: Any] = [:]
+        var error: String = ""
+        var cancel = false
+    }
+
+    init() {
+        docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("invoice", isDirectory: true)
+        guard let seedURL = Bundle.main.url(forResource: "seed", withExtension: nil, subdirectory: "data"),
+              let wwwURL = Bundle.main.url(forResource: "www", withExtension: nil) else {
+            fatalError("资源缺失：data/seed 或 www 没打进 bundle")
+        }
+        seed = seedURL
+        www = wwwURL
+        work = docs.appendingPathComponent("downloads", isDirectory: true)
+        usersFile = docs.appendingPathComponent("users.json")
+        titlesFile = docs.appendingPathComponent("titles.json")
+        sessionsFile = docs.appendingPathComponent("sessions.json")
+        libraryFile = docs.appendingPathComponent("library.json")
+        for dir in [docs, work] {
+            if !fm.fileExists(atPath: dir.path) { try? fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        }
+        for (srcName, dst) in [("users.json", usersFile), ("titles.json", titlesFile)] {
+            if !fm.fileExists(atPath: dst.path) {
+                let src = seed.appendingPathComponent(srcName)
+                if fm.fileExists(atPath: src.path) { try? fm.copyItem(at: src, to: dst) }
+            }
+        }
+        fetcher = InvoiceFetcher(work: work)
+    }
+
+    // MARK: - 路由
+
+    func route(_ req: HTTPReq) -> HTTPResp {
+        let p = req.path
+        if !p.hasPrefix("/api/") { return serveStatic(p, headers: req.headers) }
+
+        if p == "/api/ping" { return .json(["ok": true]) }
+        if p == "/api/health" { return .json(["ok": true]) }
+        if p == "/api/auth/me" && req.method == "GET" { return authMe(req) }
+        if p == "/api/auth/register" && req.method == "POST" { return authRegister(req) }
+        if p == "/api/auth/login" && req.method == "POST" { return authLogin(req) }
+        if p == "/api/auth/logout" && req.method == "POST" { return authLogout(req) }
+
+        if p.hasPrefix("/api/admin/") { return admin(req) }
+        if p.hasPrefix("/api/titles/") { return titles(req) }
+
+        guard let email = currentEmail(req) else { return .json(["ok": false], status: 401) }
+        guard isApproved(email) else { return .json(["ok": false, "error": "账号未授权"], status: 403) }
+
+        if p == "/api/classify" && req.method == "POST" { return classifyAPI(req) }
+        if p == "/api/process" && req.method == "POST" { return processAPI(req, email: email) }
+        if p.hasPrefix("/api/process/status/") && req.method == "GET" { return jobStatus(String(p.dropFirst("/api/process/status/".count)), kind: "process") }
+        if p.hasPrefix("/api/process/cancel/") && req.method == "POST" { return jobCancel(String(p.dropFirst("/api/process/cancel/".count))) }
+        if p == "/api/amount" && req.method == "POST" { return amountAPI(req, email: email) }
+        if p.hasPrefix("/api/amount/status/") && req.method == "GET" { return jobStatus(String(p.dropFirst("/api/amount/status/".count)), kind: "amount") }
+        if p.hasPrefix("/api/download/") && req.method == "GET" { return downloadAPI(String(p.dropFirst("/api/download/".count)), email: email) }
+        if p == "/api/pdf2jpg" && req.method == "POST" { return pdf2jpgAPI(req) }
+        if p.hasPrefix("/api/kunlun_zip") && req.method == "POST" { return kunlunZipAPI(req) }
+        if p == "/api/library" && req.method == "GET" { return libraryList(email: email) }
+        if p.hasPrefix("/api/library/delete/") && req.method == "POST" { return libraryDelete(String(p.dropFirst("/api/library/delete/".count)), email: email) }
+        if p.hasPrefix("/api/library/zip/") && req.method == "GET" { return libraryZip(String(p.dropFirst("/api/library/zip/".count)), email: email) }
+
+        return .json(["ok": false, "error": "不支持的接口"], status: 404)
+    }
+
+    // MARK: - 静态资源
+
+    private func serveStatic(_ path: String, headers: [String: String]) -> HTTPResp {
+        var p = path
+        if p == "/" || p == "/index.html" { p = "/index.html" }
+        else if p == "/login" { p = "/login.html" }
+        else if p == "/admin" { p = "/admin.html" }
+        else if p == "/titles" { p = "/titles.html" }
+        if p == "/sw.js" { return .data(Data(), type: "text/javascript", extra: ["Cache-Control": "no-store"]) }
+        if p == "/manifest.webmanifest" {
+            let m: [String: Any] = [
+                "name": "电子发票工具", "short_name": "发票工具", "start_url": "/",
+                "display": "standalone", "orientation": "portrait",
+                "background_color": "#ffffff", "theme_color": "#FFC60A",
+                "icons": [
+                    ["src": "/icon-192.png", "sizes": "192x192", "type": "image/png"],
+                    ["src": "/icon-512.png", "sizes": "512x512", "type": "image/png"]
+                ]
+            ]
+            return .json(m, extra: ["Content-Type": "application/manifest+json"])
+        }
+        let clean = p.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !clean.contains("..") else { return HTTPResp(status: 404) }
+        let file = www.appendingPathComponent(clean)
+        guard fm.fileExists(atPath: file.path), let data = try? Data(contentsOf: file) else {
+            return HTTPResp(status: 404)
+        }
+        let ext = file.pathExtension.lowercased()
+        let type: String
+        switch ext {
+        case "html": type = "text/html; charset=utf-8"
+        case "png": type = "image/png"
+        case "ico": type = "image/x-icon"
+        case "js": type = "text/javascript"
+        case "css": type = "text/css; charset=utf-8"
+        case "svg": type = "image/svg+xml"
+        case "webmanifest": type = "application/manifest+json"
+        default: type = "application/octet-stream"
+        }
+        return .data(data, type: type, extra: ["Cache-Control": ext == "png" ? "public, max-age=604800" : "no-store"])
+    }
+
+    // MARK: - 账号
+
+    private func users() -> [String: Any] { readJSON(usersFile) ?? [:] }
+    private func saveUsers(_ u: [String: Any]) { writeJSON(usersFile, u) }
+    private func sessions() -> [String: Any] { readJSON(sessionsFile) ?? [:] }
+    private func saveSessions(_ s: [String: Any]) { writeJSON(sessionsFile, s) }
+    private func titlesData() -> [String: Any] { readJSON(titlesFile) ?? ["items": [], "candidates": []] }
+    private func saveTitles(_ t: [String: Any]) { writeJSON(titlesFile, t) }
+
+    private func findUserKey(_ email: String) -> String? {
+        let u = users()
+        if u[email] != nil { return email }
+        let lower = email.lowercased()
+        for k in u.keys where k.lowercased() == lower { return k }
+        return nil
+    }
+
+    private func statusOf(_ rec: [String: Any]) -> String {
+        if rec["admin"] as? Bool == true { return "active" }
+        let s = rec["status"] as? String ?? "pending"
+        if s == "approved" || s == "active" { return "active" }
+        return s
+    }
+
+    private func isApproved(_ email: String) -> Bool {
+        guard let key = findUserKey(email), let rec = users()[key] as? [String: Any] else { return false }
+        return statusOf(rec) == "active"
+    }
+
+    private func sidFromCookie(_ c: String) -> String? {
+        for part in c.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 && String(kv[0]).trimmingCharacters(in: .whitespaces) == "inv_session" {
+                return String(kv[1]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private func currentEmail(_ req: HTTPReq) -> String? {
+        guard let c = req.cookie, let sid = sidFromCookie(c) else { return nil }
+        return sessions()[sid] as? String
+    }
+
+    private func newSession(_ email: String) -> String {
+        var s = sessions()
+        let t = randomHex(24)
+        s[t] = email
+        saveSessions(s)
+        return t
+    }
+
+    private func setCookie(_ sid: String) -> [String: String] {
+        ["Set-Cookie": "inv_session=\(sid); HttpOnly; Path=/; Max-Age=7776000; SameSite=Lax"]
+    }
+
+    private func authRegister(_ req: HTTPReq) -> HTTPResp {
+        let j = jsonBody(req)
+        let email = (j["email"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let pw = j["password"] as? String ?? ""
+        guard !email.isEmpty, email.count <= 64, !email.contains(where: { $0.isWhitespace }) else {
+            return .json(["ok": false, "error": "账号最多 64 个字符，且不能包含空格"], status: 400)
+        }
+        guard pw.count >= 6 else { return .json(["ok": false, "error": "密码至少 6 位"], status: 400) }
+        var u = users()
+        guard findUserKey(email) == nil else { return .json(["ok": false, "error": "该账号已注册，请直接登录"], status: 400) }
+        u[email] = ["pw": hashPW(pw), "created": nowMS(), "status": "pending", "uses": 0, "invoices": 0]
+        saveUsers(u)
+        return .json(["ok": true, "status": "pending"], extra: setCookie(newSession(email)))
+    }
+
+    private func authLogin(_ req: HTTPReq) -> HTTPResp {
+        let j = jsonBody(req)
+        let email = (j["email"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let pw = j["password"] as? String ?? ""
+        guard let key = findUserKey(email), let rec = users()[key] as? [String: Any],
+              verifyPW(pw, rec["pw"] as? String ?? "") else {
+            return .json(["ok": false, "error": "账号或密码错误"], status: 400)
+        }
+        return .json(["ok": true, "status": statusOf(rec), "admin": rec["admin"] as? Bool ?? false, "email": key],
+                     extra: setCookie(newSession(key)))
+    }
+
+    private func authLogout(_ req: HTTPReq) -> HTTPResp {
+        if let c = req.cookie, let sid = sidFromCookie(c) {
+            var s = sessions(); s.removeValue(forKey: sid); saveSessions(s)
+        }
+        return .json(["ok": true], extra: ["Set-Cookie": "inv_session=; Path=/; Max-Age=0"])
+    }
+
+    private func authMe(_ req: HTTPReq) -> HTTPResp {
+        guard let email = currentEmail(req), let key = findUserKey(email),
+              let rec = users()[key] as? [String: Any] else { return .json(["ok": false], status: 401) }
+        return .json(["ok": true, "email": key, "admin": rec["admin"] as? Bool ?? false,
+                      "status": statusOf(rec), "created": rec["created"] ?? 0,
+                      "build": "v2.4.1", "uses": rec["uses"] ?? 0, "invoices": rec["invoices"] ?? 0])
+    }
+
+    // MARK: - 管理后台
+
+    private func admin(_ req: HTTPReq) -> HTTPResp {
+        guard let email = currentEmail(req), let key = findUserKey(email),
+              let me = users()[key] as? [String: Any], me["admin"] as? Bool == true else {
+            return .json(["ok": false, "error": "需要管理员权限"], status: 403)
+        }
+        let p = req.path
+        var u = users()
+        if p == "/api/admin/users" && req.method == "GET" {
+            let out: [[String: Any]] = u.map { kv in
+                var r: [String: Any] = ["email": kv.key]
+                if let d = kv.value as? [String: Any] {
+                    for k in ["created", "admin", "status", "note", "uses", "invoices", "lastUse"] {
+                        if let x = d[k] { r[k] = x }
+                    }
+                }
+                return r
+            }
+            return .json(["ok": true, "users": out])
+        }
+        let j = jsonBody(req)
+        if p == "/api/admin/approve" && req.method == "POST", let e = j["email"] as? String, let k = findUserKey(e), var r = u[k] as? [String: Any] {
+            r["status"] = "approved"; u[k] = r; saveUsers(u); return .json(["ok": true])
+        }
+        if p == "/api/admin/pause" && req.method == "POST", let e = j["email"] as? String, let k = findUserKey(e), var r = u[k] as? [String: Any] {
+            r["status"] = j["paused"] as? Bool == true ? "paused" : "approved"; u[k] = r; saveUsers(u); return .json(["ok": true])
+        }
+        if p == "/api/admin/note" && req.method == "POST", let e = j["email"] as? String, let k = findUserKey(e), var r = u[k] as? [String: Any] {
+            r["note"] = j["note"] ?? ""; u[k] = r; saveUsers(u); return .json(["ok": true])
+        }
+        if p == "/api/admin/reset" && req.method == "POST", let e = j["email"] as? String, let k = findUserKey(e), var r = u[k] as? [String: Any], let pw = j["password"] as? String {
+            r["pw"] = hashPW(pw); u[k] = r; saveUsers(u); return .json(["ok": true])
+        }
+        if p == "/api/admin/delete" && req.method == "POST", let e = j["email"] as? String, let k = findUserKey(e) {
+            u.removeValue(forKey: k); saveUsers(u); return .json(["ok": true])
+        }
+        return .json(["ok": false], status: 404)
+    }
+
+    // MARK: - 抬头库
+
+    private func titles(_ req: HTTPReq) -> HTTPResp {
+        let p = req.path
+        if p == "/api/titles/check" && req.method == "POST" { return titlesCheck(req) }
+        guard let email = currentEmail(req), let key = findUserKey(email),
+              let me = users()[key] as? [String: Any], me["admin"] as? Bool == true else {
+            return .json(["ok": false, "error": "需要管理员权限"], status: 403)
+        }
+        var t = titlesData()
+        let j = jsonBody(req)
+        if p == "/api/titles/list" && req.method == "GET" { return .json(["ok": true, "items": t["items"] ?? [], "candidates": t["candidates"] ?? []]) }
+        if p == "/api/titles/add" && req.method == "POST", let name = j["name"] as? String {
+            var items = t["items"] as? [[String: Any]] ?? []
+            items.append(["id": randomHex(8), "name": name, "tax_id": j["tax_id"] as? String ?? "", "order": items.count])
+            t["items"] = items; saveTitles(t); return .json(["ok": true])
+        }
+        if p == "/api/titles/delete" && req.method == "POST", let id = j["id"] as? String {
+            var items = t["items"] as? [[String: Any]] ?? []
+            items.removeAll { ($0["id"] as? String) == id }
+            t["items"] = items; saveTitles(t); return .json(["ok": true])
+        }
+        if p == "/api/titles/move" && req.method == "POST", let id = j["id"] as? String, let dir = j["dir"] as? Int {
+            var items = t["items"] as? [[String: Any]] ?? []
+            if let idx = items.firstIndex(where: { ($0["id"] as? String) == id }) {
+                let to = idx + dir
+                if to >= 0 && to < items.count { items.swapAt(idx, to) }
+            }
+            t["items"] = items; saveTitles(t); return .json(["ok": true])
+        }
+        if p == "/api/titles/reorder" && req.method == "POST", let ids = j["ids"] as? [String] {
+            var items = t["items"] as? [[String: Any]] ?? []
+            items.sort { a, b in
+                let ai = ids.firstIndex(of: a["id"] as? String ?? "") ?? Int.max
+                let bi = ids.firstIndex(of: b["id"] as? String ?? "") ?? Int.max
+                return ai < bi
+            }
+            t["items"] = items; saveTitles(t); return .json(["ok": true])
+        }
+        if p == "/api/titles/promote" && req.method == "POST", let keys = j["keys"] as? [String] {
+            var cands = t["candidates"] as? [[String: Any]] ?? []
+            var items = t["items"] as? [[String: Any]] ?? []
+            for c in cands where keys.contains(c["key"] as? String ?? "") {
+                items.append(["id": randomHex(8), "name": c["name"] ?? "", "tax_id": c["tax_id"] ?? "", "order": items.count])
+            }
+            cands.removeAll { keys.contains($0["key"] as? String ?? "") }
+            t["items"] = items; t["candidates"] = cands; saveTitles(t); return .json(["ok": true])
+        }
+        if p == "/api/titles/drop" && req.method == "POST", let keys = j["keys"] as? [String] {
+            var cands = t["candidates"] as? [[String: Any]] ?? []
+            cands.removeAll { keys.contains($0["key"] as? String ?? "") }
+            t["candidates"] = cands; saveTitles(t); return .json(["ok": true])
+        }
+        return .json(["ok": false], status: 404)
+    }
+
+    private func titlesCheck(_ req: HTTPReq) -> HTTPResp {
+        let j = jsonBody(req)
+        let invoices = j["invoices"] as? [[String: Any]] ?? []
+        let temp = j["temp"] as? [[String: Any]] ?? []
+        let t = titlesData()
+        let items = t["items"] as? [[String: Any]] ?? []
+        var unmatched: [[String: Any]] = []
+        var mismatch: [[String: Any]] = []
+        for inv in invoices {
+            let buyer = inv["buyer"] as? String ?? ""
+            let tax = inv["tax_id"] as? String ?? ""
+            if buyer.isEmpty { continue }
+            let hit = items.first { it in
+                let n = it["name"] as? String ?? ""
+                let tx = it["tax_id"] as? String ?? ""
+                return (n == buyer && (tx.isEmpty || tx == tax)) || (!tax.isEmpty && tx == tax)
+            }
+            if hit == nil {
+                let known = temp.contains { $0["name"] as? String == buyer }
+                if !known { unmatched.append(["buyer": buyer, "tax_id": tax]) }
+            } else if let h = hit, let tx = h["tax_id"] as? String, !tx.isEmpty, !tax.isEmpty, tx != tax {
+                mismatch.append(["buyer": buyer, "tax_id": tax, "expected": tx])
+            }
+        }
+        var cands = t["candidates"] as? [[String: Any]] ?? []
+        for u in unmatched {
+            let key = (u["buyer"] as? String ?? "") + "|" + (u["tax_id"] as? String ?? "")
+            if !cands.contains(where: { ($0["key"] as? String) == key }) {
+                cands.append(["key": key, "name": u["buyer"] ?? "", "tax_id": u["tax_id"] ?? ""])
+            }
+        }
+        t["candidates"] = cands; saveTitles(t)
+        return .json(["ok": true, "unmatched": unmatched, "mismatch": mismatch])
+    }
+
+    // MARK: - 取数接口
+
+    private func formValue(_ req: HTTPReq, _ key: String) -> String {
+        let s = String(data: req.body, encoding: .utf8) ?? ""
+        if req.headers["content-type"]?.contains("json") == true {
+            return (jsonBody(req)[key] as? String) ?? ""
+        }
+        for pair in s.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2, String(kv[0]) == key {
+                return String(kv[1]).removingPercentEncoding ?? String(kv[1])
+            }
+        }
+        return ""
+    }
+
+    private func classifyAPI(_ req: HTTPReq) -> HTTPResp {
+        let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
+        let urls = fetcher.extractLinks(raw)
+        var types: [String: Int] = [:]
+        for u in urls {
+            let t = fetcher.classify(u)
+            types[t] = (types[t] ?? 0) + 1
+        }
+        return .json(["count": urls.count, "types": types])
+    }
+
+    private func processAPI(_ req: HTTPReq, email: String) -> HTTPResp {
+        let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
+        let urls = fetcher.extractLinks(raw)
+        guard !urls.isEmpty else { return .json(["error": "没有提供链接"], status: 400) }
+        let jid = randomHex(12)
+        jobLock.lock()
+        jobs[jid] = Job(kind: "process", owner: email, state: "queued")
+        jobLock.unlock()
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.runProcess(jid: jid, urls: urls, email: email)
+        }
+        return .json(["job": jid])
+    }
+
+    private func runProcess(jid: String, urls: [String], email: String) {
+        updateJob(jid) { $0.state = "running" }
+        let token = randomHex(10)
+        let out = work.appendingPathComponent(token, isDirectory: true)
+        try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        var manifest: [[String: Any]] = []
+        let total = urls.count
+        for (i, url) in urls.enumerated() {
+            if jobCancelled(jid) { break }
+            var rec: [String: Any] = ["url": url, "error": ""]
+            let result = fetcher.resolve(url: url, progress: nil)
+            if let r = result {
+                rec["meta"] = r.meta
+                let files: [[String: Any]] = r.files.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
+                rec["files"] = files
+                rec["source"] = r.source
+            } else {
+                rec["error"] = "取数失败"
+            }
+            manifest.append(rec)
+            updateJob(jid) { $0.progress = ["done": i + 1, "total": total] }
+        }
+        // 落盘 + 打包
+        let packed = fetcher.saveAndPack(token: token, manifest: manifest, out: out)
+        let ok = manifest.filter { ($0["error"] as? String ?? "").isEmpty }.count
+        let amount = manifest.compactMap { ($0["meta"] as? [String: Any])?["amount"] as? Double }.reduce(0, +)
+        let zipPath = work.appendingPathComponent(token + ".zip")
+        if let data = packed, (try? data.write(to: zipPath)) != nil {
+            saveTokenMeta(token, ["owner": email, "amount": amount])
+            addToLibrary(token, manifest: manifest, owner: email)
+        }
+        updateJob(jid) { j in
+            j.state = "done"
+            j.result = ["token": token,
+                        "summary": ["total": manifest.count, "ok": ok, "fail": manifest.count - ok, "amount": amount],
+                        "manifest": manifest,
+                        "timings": ["total_s": 0]]
+        }
+    }
+
+    private func amountAPI(_ req: HTTPReq, email: String) -> HTTPResp {
+        let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
+        let urls = fetcher.extractLinks(raw)
+        if urls.isEmpty { return .json(["amounts": [:], "buyers": [:], "tax_ids": [:]]) }
+        let jid = randomHex(12)
+        jobLock.lock()
+        jobs[jid] = Job(kind: "amount", owner: email, state: "queued")
+        jobLock.unlock()
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.runAmount(jid: jid, urls: urls)
+        }
+        return .json(["job": jid])
+    }
+
+    private func runAmount(jid: String, urls: [String]) {
+        updateJob(jid) { $0.state = "running" }
+        var amounts: [String: Any] = [:]
+        var buyers: [String: Any] = [:]
+        var taxIds: [String: Any] = [:]
+        for (i, url) in urls.enumerated() {
+            if jobCancelled(jid) { break }
+            let r = fetcher.resolve(url: url, metaOnly: true)
+            amounts[url] = r?.meta["amount"] ?? NSNull()
+            buyers[url] = r?.meta["buyer"] ?? NSNull()
+            taxIds[url] = r?.meta["tax_id"] ?? NSNull()
+            updateJob(jid) { $0.progress = ["done": i + 1, "total": urls.count] }
+        }
+        updateJob(jid) { $0.state = "done"; $0.result = ["amounts": amounts, "buyers": buyers, "tax_ids": taxIds] }
+    }
+
+    private func jobStatus(_ jid: String, kind: String) -> HTTPResp {
+        jobLock.lock()
+        guard let j = jobs[jid], j.kind == kind else {
+            jobLock.unlock()
+            return .json(["state": "error", "error": "任务不存在或已过期"], status: 404)
+        }
+        let state = j.state
+        let progress = j.progress
+        let result = j.result
+        let error = j.error
+        jobLock.unlock()
+        if state == "queued" || state == "running" { return .json(["state": state, "progress": progress]) }
+        if state == "error" { return .json(["state": "error", "error": error]) }
+        var out: [String: Any] = ["state": "done", "progress": progress]
+        for (k, v) in result { out[k] = v }
+        return .json(out)
+    }
+
+    private func jobCancel(_ jid: String) -> HTTPResp {
+        updateJob(jid) { $0.cancel = true }
+        return .json(["ok": true])
+    }
+
+    private func updateJob(_ jid: String, _ block: (inout Job) -> Void) {
+        jobLock.lock()
+        if var j = jobs[jid] { block(&j); jobs[jid] = j }
+        jobLock.unlock()
+    }
+
+    private func jobCancelled(_ jid: String) -> Bool {
+        jobLock.lock()
+        let c = jobs[jid]?.cancel ?? false
+        jobLock.unlock()
+        return c
+    }
+
+    // MARK: - 下载 / 转图 / 昆仑 / 发票库
+
+    private func saveTokenMeta(_ token: String, _ meta: [String: Any]) {
+        writeJSON(work.appendingPathComponent(token + ".json"), meta)
+    }
+
+    private func tokenMeta(_ token: String) -> [String: Any]? {
+        readJSON(work.appendingPathComponent(token + ".json"))
+    }
+
+    private func downloadAPI(_ token: String, email: String) -> HTTPResp {
+        let meta = tokenMeta(token) ?? [:]
+        guard (meta["owner"] as? String ?? "") == email else { return .json(["ok": false], status: 403) }
+        let zip = work.appendingPathComponent(token + ".zip")
+        guard let data = try? Data(contentsOf: zip) else { return HTTPResp(status: 404) }
+        return .data(data, type: "application/zip", extra: ["Content-Disposition": "attachment; filename=\"invoices.zip\""])
+    }
+
+    private func pdf2jpgAPI(_ req: HTTPReq) -> HTTPResp {
+        guard let data = bodyData(req), let jpg = fetcher.pdfToJpg(data) else {
+            return .json(["ok": false, "error": "转换失败"], status: 400)
+        }
+        return .data(jpg, type: "image/jpeg")
+    }
+
+    private func kunlunZipAPI(_ req: HTTPReq) -> HTTPResp {
+        let url = formValue(req, "url")
+        guard !url.isEmpty, let data = fetcher.downloadBytes(url) else {
+            return .json(["ok": false, "error": "下载失败"], status: 400)
+        }
+        return .data(data, type: "application/zip")
+    }
+
+    private func libraryList(email: String) -> HTTPResp {
+        let lib = readJSON(libraryFile)?["items"] as? [[String: Any]] ?? []
+        let mine = lib.filter { ($0["owner"] as? String ?? "") == email }
+        return .json(["ok": true, "items": mine])
+    }
+
+    private func addToLibrary(_ token: String, manifest: [[String: Any]], owner: String) {
+        var lib = readJSON(libraryFile) ?? [:]
+        var items = lib["items"] as? [[String: Any]] ?? []
+        let amount = manifest.compactMap { ($0["meta"] as? [String: Any])?["amount"] as? Double }.reduce(0, +)
+        items.insert(["token": token, "owner": owner, "count": manifest.count, "amount": amount,
+                      "date": nowMS()], at: 0)
+        if items.count > 200 { items = Array(items.prefix(200)) }
+        lib["items"] = items
+        writeJSON(libraryFile, lib)
+    }
+
+    private func libraryDelete(_ token: String, email: String) -> HTTPResp {
+        var lib = readJSON(libraryFile) ?? [:]
+        var items = lib["items"] as? [[String: Any]] ?? []
+        guard let item = items.first(where: { ($0["token"] as? String) == token }),
+              (item["owner"] as? String ?? "") == email else { return .json(["ok": false], status: 403) }
+        items.removeAll { ($0["token"] as? String) == token }
+        lib["items"] = items; writeJSON(libraryFile, lib)
+        try? fm.removeItem(at: work.appendingPathComponent(token + ".zip"))
+        try? fm.removeItem(at: work.appendingPathComponent(token + ".json"))
+        try? fm.removeItem(at: work.appendingPathComponent(token))
+        return .json(["ok": true])
+    }
+
+    private func libraryZip(_ token: String, email: String) -> HTTPResp {
+        return downloadAPI(token, email: email)
+    }
+
+    // MARK: - 工具
+
+    private func bodyData(_ req: HTTPReq) -> Data? {
+        // multipart /api/pdf2jpg：前端用 FormData 传 file，简单提取原始字节中的 PDF 部分
+        let d = req.body
+        if d.count < 5 { return nil }
+        // 找 %PDF 起点和 %%EOF 终点
+        let marker = Data("%PDF".utf8)
+        if let start = d.range(of: marker)?.lowerBound {
+            let end = d.range(of: Data("%%EOF".utf8), options: .backwards)?.upperBound ?? d.endIndex
+            if end > start { return Data(d[start..<end]) }
+        }
+        return nil
+    }
+
+    private func jsonBody(_ req: HTTPReq) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any] ?? [:]
+    }
+
+    private func readJSON(_ url: URL) -> [String: Any]? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+    }
+
+    private func writeJSON(_ url: URL, _ obj: Any) {
+        guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) else { return }
+        try? d.write(to: url, options: .atomic)
+    }
+
+    private func hashPW(_ pw: String) -> String {
+        let salt = randomHex(16)
+        return salt + ":" + Scrypt.hash(password: pw, salt: salt)
+    }
+
+    private func verifyPW(_ pw: String, _ stored: String) -> Bool {
+        let parts = stored.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2 else { return false }
+        return Scrypt.hash(password: pw, salt: String(parts[0])) == String(parts[1])
+    }
+
+    private func randomHex(_ n: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: n)
+        _ = SecRandomCopyBytes(kSecRandomDefault, n, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func nowMS() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+}
