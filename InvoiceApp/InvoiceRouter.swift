@@ -824,7 +824,7 @@ class InvoiceRouter {
         guard let bData = ("--" + boundary).data(using: .utf8),
               let nextB = body.range(of: bData, options: [], in: contentStart..<body.endIndex) else { return nil }
         var contentEnd = nextB.lowerBound
-        if contentEnd >= contentStart else { return nil }
+        guard contentEnd >= contentStart else { return nil }
         let crlf = "\r\n".data(using: .utf8)!
         if contentEnd - contentStart >= 2, body.subdata(in: (contentEnd - 2)..<contentEnd) == crlf {
             contentEnd -= 2
