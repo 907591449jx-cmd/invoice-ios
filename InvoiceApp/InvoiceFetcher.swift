@@ -1,0 +1,569 @@
+import Foundation
+import UIKit
+import PDFKit
+import zlib
+
+struct InvoiceFile {
+    let fmt: String
+    let url: String
+    let data: Data?
+}
+
+struct InvoiceRecord {
+    let meta: [String: Any]
+    let files: [InvoiceFile]
+    let source: String
+}
+
+class InvoiceFetcher {
+    private let work: URL
+    private let session: URLSession
+    private let nnAPI = "https://nnfp.jss.com.cn/scan-invoice/printQrcode"
+
+    init(work: URL) {
+        self.work = work
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 180
+        cfg.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15"
+        ]
+        session = URLSession(configuration: cfg)
+    }
+
+    // MARK: - 链接整理 / 分类
+
+    func extractLinks(_ text: String) -> [String] {
+        let pattern = "https?://[^\\s<>\"'，。；）)]+"
+        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
+        let ns = text as NSString
+        var out: [String] = []
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            var u = ns.substring(with: m.range)
+            while u.hasSuffix("）") || u.hasSuffix(")") || u.hasSuffix("，") || u.hasSuffix("。") || u.hasSuffix(";") {
+                u.removeLast()
+            }
+            if !out.contains(u) { out.append(u) }
+        }
+        return out
+    }
+
+    func classify(_ url: String) -> String {
+        guard let u = URL(string: url), let host = u.host?.lowercased() else { return "direct" }
+        let path = u.path
+        if host.contains("nnfp.jss.com.cn") && !url.contains("/scan-invoice") { return "nuonuo" }
+        if host.contains("i.kunlunjyk.com") { return "kunlun" }
+        if host.contains("invoice.sinopec.com") { return "sinopec" }
+        if host.contains("95105888.com") {
+            let seg = (path as NSString).lastPathComponent
+            let ext = (seg as NSString).pathExtension.lowercased()
+            if ["pdf", "ofd", "xml"].contains(ext) { return "sinopec_file" }
+            if path.range(of: "/wyfp/[0-9]+/[0-9]{8}/[0-9]{15,}/?$", options: .regularExpression) != nil {
+                return "sinopec_file"
+            }
+        }
+        if host.contains("inv.jss.com.cn") {
+            let ext = (path as NSString).pathExtension.lowercased()
+            if ["pdf", "ofd", "xml", "zip"].contains(ext) { return "jss_file" }
+        }
+        return "direct"
+    }
+
+    // MARK: - HTTP
+
+    func downloadBytes(_ url: String, maxRetries: Int = 3) -> Data? {
+        guard let u = URL(string: url) else { return nil }
+        for attempt in 0..<maxRetries {
+            var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+            req.httpMethod = "GET"
+            let sem = DispatchSemaphore(value: 0)
+            var got: Data?
+            var resp: HTTPURLResponse?
+            session.dataTask(with: req) { d, r, _ in
+                got = d; resp = r as? HTTPURLResponse; sem.signal()
+            }.resume()
+            if sem.wait(timeout: .now() + 180) == .timedOut { continue }
+            if let r = resp, (200..<300).contains(r.statusCode), let d = got, !d.isEmpty {
+                return d
+            }
+            if attempt < maxRetries - 1 { Thread.sleep(forTimeInterval: 0.4 * Double(attempt + 1)) }
+        }
+        return nil
+    }
+
+    private func postForm(_ url: String, body: [String: String], headers: [String: String]? = nil) -> Data? {
+        guard let u = URL(string: url) else { return nil }
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        req.httpMethod = "POST"
+        req.httpBody = body.map { "\($0.key)=\($0.value)" }.joined(separator: "&").data(using: .utf8)
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        if let h = headers { for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) } }
+        let sem = DispatchSemaphore(value: 0)
+        var got: Data?
+        session.dataTask(with: req) { d, _, _ in got = d; sem.signal() }.resume()
+        if sem.wait(timeout: .now() + 30) == .timedOut { return nil }
+        return got
+    }
+
+    // 不跟随重定向地拿 Location（诺诺跳板链）
+    private func redirectLocation(_ url: String) -> (Int, String, [String: String])? {
+        guard let u = URL(string: url) else { return nil }
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        req.httpMethod = "GET"
+        let sem = DispatchSemaphore(value: 0)
+        var code = 0
+        var loc = ""
+        var cookies: [String: String] = [:]
+        session.dataTask(with: req) { _, r, _ in
+            if let http = r as? HTTPURLResponse {
+                code = http.statusCode
+                loc = http.allHeaderFields["Location"] as? String ?? ""
+                if let set = http.allHeaderFields["Set-Cookie"] as? String {
+                    let kv = set.split(separator: ";").first?.split(separator: "=", maxSplits: 1)
+                    if let k = kv, k.count == 2 { cookies[String(k[0])] = String(k[1]) }
+                }
+            }
+            sem.signal()
+        }.resume()
+        if sem.wait(timeout: .now() + 20) == .timedOut { return nil }
+        return (code, loc, cookies)
+    }
+
+    // MARK: - 统一取数
+
+    func resolve(url: String, metaOnly: Bool = false, progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
+        switch classify(url) {
+        case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly)
+        case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
+        case "sinopec", "sinopec_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        case "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        default: return resolveDirect(url: url, metaOnly: metaOnly)
+        }
+    }
+
+    // MARK: - 诺诺
+
+    private func resolveNuonuo(url: String, metaOnly: Bool) -> InvoiceRecord? {
+        guard let (invId, taxNo) = nuonuoParams(url) else { return nil }
+        guard let json = nuonuoDetail(invId: invId, taxNo: taxNo) else { return nil }
+        guard let data = json["data"] as? [String: Any],
+              let iv = data["invoiceSimpleVo"] as? [String: Any] else { return nil }
+
+        var meta: [String: Any] = [
+            "invoice_no": iv["fphm"] ?? iv["id"] ?? NSNull(),
+            "date": iv["invoiceDate"] ?? "",
+            "amount": iv["orderTotal"] ?? NSNull(),
+            "seller": iv["saleName"] ?? "",
+            "seller_tax_id": iv["saleTaxNum"] ?? iv["saleTaxNo"] ?? "",
+            "buyer": iv["buyername"] ?? "",
+            "tax_id": iv["buyerTaxNum"] ?? iv["buyerTaxNo"] ?? ""
+        ]
+        var files: [InvoiceFile] = []
+        let mapping: [(String, String)] = [("pdf", "url"), ("ofd", "ofdDownloadUrl"), ("xml", "xmlUrl"), ("jpg", "imgUrl")]
+        for (fmt, key) in mapping {
+            guard let fu = iv[key] as? String, !fu.isEmpty else { continue }
+            if fmt == "xml" || (meta["tax_id"] as? String ?? "").isEmpty {
+                if let xd = downloadBytes(fu), let text = String(data: xd, encoding: .utf8) {
+                    let info = parseXML(text)
+                    if (meta["tax_id"] as? String ?? "").isEmpty, let t = info["tax_id"] as? String, !t.isEmpty {
+                        meta["tax_id"] = t
+                    }
+                    if meta["amount"] == nil, let a = info["amount"] { meta["amount"] = a }
+                    if (meta["buyer"] as? String ?? "").isEmpty, let b = info["buyer"] as? String { meta["buyer"] = b }
+                    if !metaOnly { files.append(InvoiceFile(fmt: fmt, url: fu, data: xd)) }
+                }
+            } else if !metaOnly {
+                files.append(InvoiceFile(fmt: fmt, url: fu, data: nil))
+            }
+        }
+        return InvoiceRecord(meta: meta, files: files, source: "nuonuo")
+    }
+
+    private func nuonuoParams(_ url: String) -> (String, String)? {
+        var cur = url
+        for _ in 0..<6 {
+            guard let hop = redirectLocation(cur) else { return nil }
+            let (code, loc, _) = hop
+            if (300..<399).contains(code), !loc.isEmpty {
+                let nxt = URL(string: loc, relativeTo: URL(string: cur))?.absoluteString ?? loc
+                if let comps = URLComponents(string: nxt), let q = comps.queryItems {
+                    var id = "", tax = ""
+                    for item in q {
+                        if item.name == "id" { id = item.value ?? "" }
+                        if item.name == "tno" || item.name == "saletaxnum" { tax = item.value ?? "" }
+                    }
+                    if !id.isEmpty && !tax.isEmpty { return (id, tax) }
+                }
+                cur = nxt
+                continue
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private func nuonuoDetail(invId: String, taxNo: String) -> [String: Any]? {
+        let pl = "\(taxNo)%21%21%21\(invId)%21false"
+        let body: [String: String] = [
+            "paramList": pl,
+            "code": pl,
+            "aliView": "true",
+            "invoiceDetailMiddleUri": "printQrcode?paramList=\(pl)&aliView=true&shortLinkSource=1&wxApplet=0",
+            "shortLinkSource": "1"
+        ]
+        let referer = "https://nnfp.jss.com.cn/scan-invoice/printQrcode?paramList=\(pl.replacingOccurrences(of: "%21", with: "%2521"))"
+        guard let d = postForm(nnAPI, body: body, headers: ["Referer": referer]),
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        if let status = j["status"] as? String, status == "0000" { return j }
+        return nil
+    }
+
+    // MARK: - 昆仑
+
+    private func resolveKunlun(url: String, metaOnly: Bool) -> InvoiceRecord? {
+        guard let u = URL(string: url) else { return nil }
+        let fname = (u.path as NSString).lastPathComponent
+        var zipURL = "https://i.kunlunjyk.com/zip/\(fname)"
+        var data = downloadBytes(zipURL)
+        if data == nil {
+            zipURL += "?t=\(Int(Date().timeIntervalSince1970))"
+            data = downloadBytes(zipURL)
+        }
+        guard let zdata = data else { return nil }
+
+        var meta: [String: Any] = [
+            "invoice_no": NSNull(), "amount": NSNull(), "date": "",
+            "seller": "中石油昆仑", "seller_tax_id": "", "buyer": "", "tax_id": ""
+        ]
+        if let m = regexFirst(fname, pattern: "[0-9]{18,}") { meta["invoice_no"] = m }
+        var files: [InvoiceFile] = []
+        if let entries = unzip(zdata) {
+            for (name, content) in entries {
+                let ext = (name as NSString).pathExtension.lowercased()
+                if ["pdf", "ofd", "xml"].contains(ext) {
+                    if !metaOnly { files.append(InvoiceFile(fmt: ext, url: "", data: content)) }
+                    if ext == "xml", let text = String(data: content, encoding: .utf8) {
+                        let info = parseXML(text)
+                        for k in ["amount", "buyer", "tax_id", "date", "seller", "seller_tax_id"] {
+                            if let v = info[k], !(v is NSNull), !String(describing: v).isEmpty {
+                                if meta[k] == nil || meta[k] is NSNull || (meta[k] as? String ?? "").isEmpty {
+                                    meta[k] = v
+                                }
+                            }
+                        }
+                    }
+                    if meta["invoice_no"] is NSNull, let m = regexFirst(name, pattern: "[0-9]{18,}") {
+                        meta["invoice_no"] = m
+                    }
+                }
+            }
+        }
+        return InvoiceRecord(meta: meta, files: files, source: "kunlun")
+    }
+
+    // MARK: - 石化 / JSS / 直链
+
+    private func resolveSinopecFile(url: String, metaOnly: Bool) -> InvoiceRecord? {
+        guard let u = URL(string: url) else { return nil }
+        var meta: [String: Any] = [
+            "invoice_no": NSNull(), "amount": NSNull(), "date": "",
+            "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
+        ]
+        let base = url.replacingOccurrences(of: ".pdf", with: "", options: .backwards)
+            .replacingOccurrences(of: ".ofd", with: "", options: .backwards)
+            .replacingOccurrences(of: ".xml", with: "", options: .backwards)
+        let seg = (u.path as NSString).lastPathComponent
+        if let m = regexFirst(seg, pattern: "[0-9]{15,}") { meta["invoice_no"] = m }
+
+        var files: [InvoiceFile] = []
+        if let xmlData = downloadBytes(base + ".xml"), let text = String(data: xmlData, encoding: .utf8) {
+            let info = parseXML(text)
+            for (k, v) in info { meta[k] = v }
+            if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml", data: xmlData)) }
+        }
+        if !metaOnly {
+            if let d = downloadBytes(base + ".pdf") { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf", data: d)) }
+            if let d = downloadBytes(base + ".ofd") { files.append(InvoiceFile(fmt: "ofd", url: base + ".ofd", data: d)) }
+        }
+        return InvoiceRecord(meta: meta, files: files, source: "sinopec")
+    }
+
+    private func resolveDirect(url: String, metaOnly: Bool) -> InvoiceRecord? {
+        let ext = ((URL(string: url)?.path ?? "") as NSString).pathExtension.lowercased()
+        if ext == "zip" {
+            return resolveKunlun(url: url, metaOnly: metaOnly)
+        }
+        guard let data = downloadBytes(url) else { return nil }
+        var meta: [String: Any] = [
+            "invoice_no": NSNull(), "amount": NSNull(), "date": "",
+            "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
+        ]
+        if let text = String(data: data, encoding: .utf8), text.contains("<") {
+            let info = parseXML(text)
+            for (k, v) in info { meta[k] = v }
+        }
+        let fmt = ext.isEmpty ? "pdf" : ext
+        return InvoiceRecord(meta: meta, files: metaOnly ? [] : [InvoiceFile(fmt: fmt, url: url, data: data)], source: "direct")
+    }
+
+    // MARK: - XML 解析
+
+    func parseXML(_ text: String) -> [String: Any] {
+        var out: [String: Any] = [
+            "invoice_no": NSNull(), "date": "", "amount": NSNull(),
+            "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
+        ]
+        func pick(_ names: [String], _ block: String? = nil) -> String {
+            let target = block ?? text
+            for n in names {
+                let pattern = "<(?:\\w+:)?\(NSRegularExpression.escapedPattern(for: n))(?:\\s[^>]*)?>\\s*([^<]*?)\\s*</(?:\\w+:)?\(NSRegularExpression.escapedPattern(for: n))>"
+                if let m = regexFirst(target, pattern: pattern, group: 1), !m.isEmpty { return m }
+            }
+            return ""
+        }
+        var basic: String?
+        if let b = regexFirst(text, pattern: "<BasicInformation(?:\\s[^>]*)?>[\\s\\S]*?</BasicInformation>", group: 0) {
+            basic = b
+        }
+        var amtRaw = ""
+        if let b = basic {
+            amtRaw = pick(["TotalTax-includedAmount", "TotalTaxIncludedAmount", "jshj", "Jshj", "sumamount", "SumAmount"], b)
+        }
+        if amtRaw.isEmpty {
+            amtRaw = pick(["TotalTax-includedAmount", "jshj", "Jshj", "sumamount", "SumAmount"])
+        }
+        if amtRaw.isEmpty {
+            var sum = 0.0
+            var found = false
+            if let re = try? NSRegularExpression(pattern: "<IssuItemInformation(?:\\s[^>]*)?>[\\s\\S]*?</IssuItemInformation>", options: []) {
+                let ns = text as NSString
+                for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    let row = ns.substring(with: m.range)
+                    if let v = regexFirst(row, pattern: "<TotaltaxIncludedAmount(?:\\s[^>]*)?>\\s*([^<]*?)\\s*</TotaltaxIncludedAmount>", group: 1),
+                       let num = Double(v.replacingOccurrences(of: ",", with: "")) {
+                        sum += num; found = true
+                    }
+                }
+            }
+            if found { amtRaw = String(format: "%.2f", sum) }
+        }
+        if amtRaw.isEmpty {
+            let a = pick(["TotalAmWithoutTax", "TotalAmount"])
+            let t = pick(["TotalTaxAm", "TotalTax"])
+            if let av = Double(a.replacingOccurrences(of: ",", with: "")) {
+                let tv = Double(t.replacingOccurrences(of: ",", with: "")) ?? 0
+                amtRaw = String(format: "%.2f", av + tv)
+            }
+        }
+        if !amtRaw.isEmpty, let v = Double(amtRaw.replacingOccurrences(of: ",", with: "")) {
+            out["amount"] = v
+        }
+        if let v = regexFirst(text, pattern: "<(?:\\w+:)?(?:InvoiceNo|Fphm|fphm)(?:\\s[^>]*)?>\\s*([^<]*?)\\s*</", group: 1), !v.isEmpty {
+            out["invoice_no"] = v
+        }
+        let dateVal = pick(["InvoiceDate", "invoiceDate", "Kprq", "kprq"])
+        if !dateVal.isEmpty { out["date"] = dateVal }
+        let seller = pick(["SellerName", "saleName", "XsfMc", "xsfmc"])
+        if !seller.isEmpty { out["seller"] = seller }
+        let sellerTax = pick(["SellerTaxNum", "saleTaxNum", "saleTaxNo", "XsfNsrsbh"])
+        if !sellerTax.isEmpty { out["seller_tax_id"] = sellerTax }
+        let buyer = pick(["BuyerName", "buyername", "GmfMc", "gmfmc"])
+        if !buyer.isEmpty { out["buyer"] = buyer }
+        let tax = pick(["BuyerTaxNum", "buyerTaxNo", "buyerTaxNum", "GmfNsrsbh"])
+        if !tax.isEmpty { out["tax_id"] = tax }
+        return out
+    }
+
+    // MARK: - PDF 转 JPG
+
+    func pdfToJpg(_ data: Data) -> Data? {
+        guard let doc = PDFDocumentProxy(data: data), let image = doc.firstPageImage else { return nil }
+        return image.jpegData(compressionQuality: 0.92)
+    }
+
+    // MARK: - 落盘 + 打包
+
+    func saveAndPack(token: String, manifest: [[String: Any]], out: URL) -> Data? {
+        var index = 0
+        for rec in manifest {
+            guard let meta = rec["meta"] as? [String: Any] else { continue }
+            let files = rec["files"] as? [[String: Any]] ?? []
+            for f in files {
+                guard let fmt = f["fmt"] as? String else { continue }
+                var bytes: Data?
+                if let b64 = f["data"] as? String { bytes = Data(base64Encoded: b64) }
+                if bytes == nil, let url = f["url"] as? String { bytes = downloadBytes(url) }
+                guard let d = bytes else { continue }
+                index += 1
+                let buyer = (meta["buyer"] as? String ?? "未分类")
+                    .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
+                let dir = out.appendingPathComponent(buyer).appendingPathComponent(fmt.uppercased(), isDirectory: true)
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let amount = meta["amount"] as? Double ?? 0
+                let no = meta["invoice_no"] as? String ?? "\(index)"
+                let name = String(format: "%03d_%.2f_%@_%@.%@", index, amount, no, buyer, fmt)
+                try? d.write(to: dir.appendingPathComponent(safeFileName(name)))
+            }
+        }
+        return zipDirectory(out)
+    }
+
+    private func safeFileName(_ s: String) -> String {
+        var out = ""
+        for c in s {
+            if c == "/" || c == "\\" || c == ":" || c == "*" || c == "?" || c == "\"" || c == "<" || c == ">" || c == "|" {
+                out.append("_")
+            } else {
+                out.append(c)
+            }
+        }
+        return out
+    }
+
+    private func zipDirectory(_ dir: URL) -> Data? {
+        let files = (try? fm.subpathsOfDirectory(atPath: dir.path)) ?? []
+        let data = NSMutableData()
+        var central: [(name: String, crc: UInt32, size: UInt32, offset: UInt32)] = []
+        for rel in files {
+            let full = dir.appendingPathComponent(rel)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: full.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+            guard let content = try? Data(contentsOf: full) else { continue }
+            let nameData = rel.data(using: .utf8) ?? Data()
+            let crc = crc32(content)
+            let offset = UInt32(data.length)
+            var local = Data()
+            local.append(contentsOf: [0x50, 0x4b, 0x03, 0x04])
+            local.append(contentsOf: [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            var sz = UInt32(content.count).littleEndian
+            var cr = crc.littleEndian
+            var nl = UInt16(nameData.count).littleEndian
+            local.append(contentsOf: withUnsafeBytes(of: cr) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: nl) { Array($0) })
+            local.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
+            local.append(nameData)
+            local.append(content)
+            data.append(local)
+            central.append((rel, crc, UInt32(content.count), offset))
+        }
+        let centralStart = UInt32(data.length)
+        for c in central {
+            let nameData = c.name.data(using: .utf8) ?? Data()
+            var cd = Data()
+            cd.append(contentsOf: [0x50, 0x4b, 0x01, 0x02])
+            cd.append(contentsOf: [20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            var cr = c.crc.littleEndian, sz = c.size.littleEndian, off = c.offset.littleEndian
+            var nl = UInt16(nameData.count).littleEndian
+            cd.append(contentsOf: withUnsafeBytes(of: cr) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: sz) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: nl) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: UInt16(0).littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: UInt32(0).littleEndian) { Array($0) })
+            cd.append(contentsOf: withUnsafeBytes(of: off) { Array($0) })
+            cd.append(nameData)
+            data.append(cd)
+        }
+        let centralSize = UInt32(data.length) - centralStart
+        var end = Data()
+        end.append(contentsOf: [0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0])
+        var cn = UInt16(central.count).littleEndian
+        var cs = centralSize.littleEndian, co = centralStart.littleEndian
+        end.append(contentsOf: withUnsafeBytes(of: cn) { Array($0) })
+        end.append(contentsOf: withUnsafeBytes(of: cn) { Array($0) })
+        end.append(contentsOf: withUnsafeBytes(of: cs) { Array($0) })
+        end.append(contentsOf: withUnsafeBytes(of: co) { Array($0) })
+        end.append(contentsOf: [0, 0])
+        data.append(end)
+        return data as Data
+    }
+
+    private func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        for b in data {
+            crc ^= UInt32(b)
+            for _ in 0..<8 { crc = (crc >> 1) ^ (crc & 1 != 0 ? 0xEDB88320 : 0) }
+        }
+        return ~crc
+    }
+
+    // MARK: - ZIP / PDF 解压（简易）
+
+    func unzip(_ data: Data) -> [(String, Data)]? {
+        var out: [(String, Data)] = []
+        var pos = 0
+        let bytes = [UInt8](data)
+        while pos + 30 <= bytes.count {
+            guard bytes[pos] == 0x50, bytes[pos+1] == 0x4b, bytes[pos+2] == 0x03, bytes[pos+3] == 0x04 else { break }
+            let method = UInt16(bytes[pos+8]) | (UInt16(bytes[pos+9]) << 8)
+            let compSize = Int(UInt32(bytes[pos+18]) | (UInt32(bytes[pos+19]) << 8) | (UInt32(bytes[pos+20]) << 16) | (UInt32(bytes[pos+21]) << 24))
+            let nameLen = Int(UInt16(bytes[pos+26]) | (UInt16(bytes[pos+27]) << 8))
+            let extraLen = Int(UInt16(bytes[pos+28]) | (UInt16(bytes[pos+29]) << 8))
+            let nameStart = pos + 30
+            let dataStart = nameStart + nameLen + extraLen
+            guard dataStart + compSize <= bytes.count else { break }
+            let name = String(bytes: bytes[nameStart..<(nameStart+nameLen)], encoding: .utf8) ?? "file"
+            var content = Data(bytes[dataStart..<(dataStart+compSize)])
+            if method == 8 { content = inflate(content) ?? content }
+            if !name.hasSuffix("/") { out.append((name, content)) }
+            pos = dataStart + compSize
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private func inflate(_ data: Data) -> Data? {
+        var input = [UInt8](data)
+        var out = [UInt8](repeating: 0, count: max(data.count * 12, 4096))
+        var stream = z_stream()
+        let ok = input.withUnsafeMutableBufferPointer { inBuf in
+            out.withUnsafeMutableBufferPointer { outBuf -> Bool in
+                stream.next_in = inBuf.baseAddress!
+                stream.avail_in = uInt(inBuf.count)
+                stream.next_out = outBuf.baseAddress!
+                stream.avail_out = uInt(outBuf.count)
+                let st = inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+                guard st == Z_OK else { return false }
+                _ = inflate(&stream, Z_FINISH)
+                inflateEnd(&stream)
+                return true
+            }
+        }
+        guard ok else { return nil }
+        return Data(out.prefix(Int(stream.total_out)))
+    }
+
+    // MARK: - 正则工具
+
+    private func regexFirst(_ text: String, pattern: String, group: Int = 0) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let r = m.range(at: group)
+        if r.location == NSNotFound { return nil }
+        return ns.substring(with: r)
+    }
+}
+
+// PDFKit 包装
+private class PDFDocumentProxy {
+    let doc: PDFDocument
+    init?(data: Data) { guard let d = PDFDocument(data: data) else { return nil }; doc = d }
+    var firstPageImage: UIImage? {
+        guard let page = doc.page(at: 0) else { return nil }
+        let bounds = page.bounds(for: .mediaBox)
+        let scale: CGFloat = 2.0
+        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            ctx.cgContext.scaleBy(x: scale, y: scale)
+            page.draw(with: .mediaBox, to: ctx.cgContext)
+        }
+    }
+}
