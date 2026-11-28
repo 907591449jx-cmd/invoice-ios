@@ -21,7 +21,7 @@ class InvoiceFetcher {
     private let session: URLSession
     private let noRedirectSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
-    private let nnAPI = "https://nnfp.jss.com.cn/scan-invoice/printQrcode"
+    private let nnAPI = "https://nnfp.jss.com.cn/sapi/scan2/getIvcDetailShow.do"
 
     init(work: URL) {
         self.work = work
@@ -117,10 +117,11 @@ class InvoiceFetcher {
     }
 
     // 不跟随重定向地拿 Location（诺诺跳板链）
-    private func redirectLocation(_ url: String) -> (Int, String, [String: String])? {
+    private func redirectLocation(_ url: String, cookie: String? = nil) -> (Int, String, [String: String])? {
         guard let u = URL(string: url) else { return nil }
         var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.httpMethod = "GET"
+        if let c = cookie, !c.isEmpty { req.setValue(c, forHTTPHeaderField: "Cookie") }
         let sem = DispatchSemaphore(value: 0)
         var code = 0
         var loc = ""
@@ -224,9 +225,13 @@ class InvoiceFetcher {
 
     private func nuonuoParams(_ url: String) -> (String, String)? {
         var cur = url
+        var cookie = ""
         for _ in 0..<6 {
-            guard let hop = redirectLocation(cur) else { return nil }
-            let (code, loc, _) = hop
+            guard let hop = redirectLocation(cur, cookie: cookie.isEmpty ? nil : cookie) else { return nil }
+            let (code, loc, jar) = hop
+            if !jar.isEmpty {
+                cookie = jar.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+            }
             if (300..<399).contains(code), !loc.isEmpty {
                 let nxt = URL(string: loc, relativeTo: URL(string: cur))?.absoluteString ?? loc
                 if let comps = URLComponents(string: nxt), let q = comps.queryItems {
