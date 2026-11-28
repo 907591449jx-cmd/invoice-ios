@@ -31,6 +31,8 @@ struct WebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // 前端把导出文件转成 base64 走这里存盘，比依赖 WKDownload 更可靠（低版本也生效）
+        config.userContentController.add(context.coordinator, name: "saveFile")
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.scrollView.bounces = false
@@ -45,8 +47,39 @@ struct WebView: UIViewRepresentable {
 
     /// 处理导出下载：WKWebView 默认不接管 Content-Disposition 附件，
     /// 不实现这里点「导出 Excel」会没有任何反应。
-    class Coordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate {
+    class Coordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
         private var destination: URL?
+
+        /// 前端 postMessage({name, data: base64}) → 写 Documents 并弹分享面板
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard message.name == "saveFile",
+                  let body = message.body as? [String: Any],
+                  let name = body["name"] as? String,
+                  let b64 = body["data"] as? String,
+                  let data = Data(base64Encoded: b64), !data.isEmpty else { return }
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let safeName = name.replacingOccurrences(of: "/", with: "_")
+            let url = dir.appendingPathComponent(safeName)
+            guard (try? data.write(to: url)) != nil else { return }
+            presentShare(url)
+        }
+
+        /// 弹出系统分享面板（可存到「文件」或直接发给别人）
+        private func presentShare(_ url: URL) {
+            DispatchQueue.main.async {
+                guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                      let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene.windows.first?.rootViewController else { return }
+                var top = root
+                while let presented = top.presentedViewController { top = presented }
+                let ac = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                ac.popoverPresentationController?.sourceView = top.view
+                ac.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX,
+                                                                     y: top.view.bounds.maxY - 80,
+                                                                     width: 1, height: 1)
+                top.present(ac, animated: true)
+            }
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
