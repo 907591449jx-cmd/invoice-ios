@@ -556,12 +556,7 @@ class InvoiceRouter {
         let j = jsonBody(req)
         let invoices = j["invoices"] as? [[String: Any]] ?? []
         let temp = j["temp"] as? [[String: Any]] ?? []
-        let isAdmin: Bool = {
-            guard let email = currentEmail(req), let k = findUserKey(email),
-                  let me = users()[k] as? [String: Any] else { return false }
-            return me["admin"] as? Bool == true
-        }()
-
+        // 抬头库是本机个人数据，不区分身份：候选库与期望值对所有人开放
         var t = titlesData()
         let items = t["items"] as? [[String: Any]] ?? []
         var byName: [String: Set<String>] = [:]
@@ -609,9 +604,7 @@ class InvoiceRouter {
             var status: String
             if !nameHit && !taxHit && near == nil {
                 status = "unmatched"
-                if isAdmin {
-                    newCands.append((String(rawN.prefix(80)), String(rawT.prefix(20))))
-                }
+                newCands.append((String(rawN.prefix(80)), String(rawT.prefix(20))))
             } else {
                 let ok = nameHit && !tx.isEmpty && (byName[n]?.contains(tx) ?? false)
                 status = ok ? "ok" : "mismatch"
@@ -632,7 +625,7 @@ class InvoiceRouter {
                     reason = "抬头与税号不属于同一条记录"
                 }
                 r["reason"] = reason
-                if isAdmin {
+                do {
                     var expTaxes: [String] = []
                     var expNames: [String] = []
                     if nameHit {
