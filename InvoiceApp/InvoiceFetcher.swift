@@ -48,18 +48,66 @@ class InvoiceFetcher {
     // MARK: - 链接整理 / 分类
 
     func extractLinks(_ text: String) -> [String] {
-        let pattern = "https?://[^\\s<>\"'，。；）)]+"
-        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
         let ns = text as NSString
-        var out: [String] = []
-        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            var u = ns.substring(with: m.range)
-            while u.hasSuffix("）") || u.hasSuffix(")") || u.hasSuffix("，") || u.hasSuffix("。") || u.hasSuffix(";") {
-                u.removeLast()
-            }
-            if !out.contains(u) { out.append(u) }
+        var found: [(Int, String)] = []
+        var covered: [NSRange] = []
+        func trimTail(_ s: String) -> String {
+            var u = s
+            let tails = "）)，。；;,、:：.!?】]\"'"
+            while let last = u.last, tails.contains(last) { u.removeLast() }
+            return u
         }
+        // 1) 带协议的链接
+        if let re = try? NSRegularExpression(pattern: "https?://[^\\s<>\"'，。；）)]+", options: []) {
+            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let u = normalizeScheme(trimTail(ns.substring(with: m.range)))
+                if !u.isEmpty { found.append((m.range.location, u)) }
+                covered.append(m.range)
+            }
+        }
+        // 2) 无协议：短信里常见「请点击invoice.sinopec.com/xxxx」，补 https:// 再收
+        // 用负向后顾代替 \b：中文紧贴字母时 \b 不成立，会从域名中间开始匹配丢前缀
+        let bare = "(?i)(?<![a-z0-9.\\\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\\\.)+[a-z]{2,10}/[^\\\\s<>\"'，。；）)]*)"
+        if let re = try? NSRegularExpression(pattern: bare, options: []) {
+            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                if covered.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) { continue }
+                let raw = stripListNumber(trimTail(ns.substring(with: m.range)))
+                guard !raw.isEmpty else { continue }
+                found.append((m.range.location, normalizeScheme("https://" + raw)))
+            }
+        }
+        // 按出现位置排序，和用户粘贴顺序一致
+        found.sort { $0.0 < $1.0 }
+        var out: [String] = []
+        for (_, u) in found where !out.contains(u) { out.append(u) }
         return out
+    }
+
+    /// 去掉编号前缀：「3.invoice.sinopec.com/xxx」里的「3.」是列表序号，不是域名
+    private func stripListNumber(_ s: String) -> String {
+        let parts = s.components(separatedBy: ".")
+        guard parts.count >= 3 else { return s }
+        let first = parts[0]
+        // 首段是 1-2 位纯数字，且后面还有 >=2 段，判定为序号
+        if first.count <= 2, !first.isEmpty, first.allSatisfy({ $0.isNumber }) {
+            return parts.dropFirst().joined(separator: ".")
+        }
+        return s
+    }
+
+    /// 老跳板站只支持 http（如 xpyhcd.cn 用 https 会超时），其余统一 https
+    private func normalizeScheme(_ u: String) -> String {
+        let lower = u.lowercased()
+        let httpOnly = ["xpyhcd.cn"]
+        if httpOnly.contains(where: { lower.contains($0) }) {
+            if lower.hasPrefix("https://") {
+                return "http://" + u.dropFirst("https://".count)
+            }
+            if lower.hasPrefix("http://") { return u }
+            return "http://" + u
+        }
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return u }
+        return "https://" + u
     }
 
     func classify(_ url: String) -> String {
