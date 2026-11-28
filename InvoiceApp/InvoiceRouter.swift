@@ -430,7 +430,7 @@ class InvoiceRouter {
     }
 
     /// 把取数结果转成前端要的扁平记录
-    private func buildRecord(idx: Int, url: String, rec: InvoiceRecord?) -> [String: Any] {
+    private func buildRecord(idx: Int, url: String, rec: InvoiceRecord?, wanted: Set<String>) -> [String: Any] {
         var out: [String: Any] = ["url": url, "idx": idx, "error": ""]
         guard let r = rec else {
             out["error"] = "取数失败"
@@ -441,10 +441,30 @@ class InvoiceRouter {
             if v is NSNull { continue }
             out[k] = v
         }
-        out["files"] = r.files.map { $0.fmt.uppercased() }
+        // 只保留用户勾选的格式（jpg/jpeg/png 视为同一类）
+        func norm(_ f: String) -> String {
+            let l = f.lowercased()
+            return ["jpg", "jpeg", "png"].contains(l) ? "jpg" : l
+        }
+        let kept = r.files.filter { wanted.contains(norm($0.fmt)) }
+        let srcHasJpg = r.files.contains { ["jpg", "jpeg", "png"].contains($0.fmt.lowercased()) }
+        let srcHasPdf = r.files.contains { $0.fmt.lowercased() == "pdf" }
+        let needJpg = wanted.contains("jpg") && !srcHasJpg && srcHasPdf
+        out["files"] = kept.map { $0.fmt.uppercased() }
         out["source"] = r.source
         if let err = r.meta["error"] as? String, !err.isEmpty { out["error"] = err }
-        out["_files"] = r.files.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
+        // 下载清单：勾选的格式；若需从 PDF 转图且没勾 PDF，把 PDF 也带上（仅作转换源，不落盘）
+        var dl = kept
+        if needJpg && !wanted.contains("pdf"),
+           let pdfFile = r.files.first(where: { $0.fmt.lowercased() == "pdf" }) {
+            dl.append(pdfFile)
+        }
+        out["_files"] = dl.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
+        out["_needJpg"] = needJpg
+        // 一个所选格式都没有、也不能转图 → 判失败，避免「没文件的票」算成功
+        if kept.isEmpty && !needJpg && (out["error"] as? String ?? "").isEmpty {
+            out["error"] = "所选格式该来源未提供"
+        }
         return out
     }
 
@@ -464,6 +484,25 @@ class InvoiceRouter {
         return ""
     }
 
+    /// 解析同名多值表单字段（如 formats=pdf&formats=xml&formats=ofd）
+    private func formValues(_ req: HTTPReq, _ key: String) -> [String] {
+        if req.headers["content-type"]?.contains("json") == true {
+            let j = jsonBody(req)
+            if let arr = j[key] as? [String] { return arr }
+            if let s = j[key] as? String { return s.split(separator: ",").map(String.init) }
+            return []
+        }
+        let s = String(data: req.body, encoding: .utf8) ?? ""
+        var out: [String] = []
+        for pair in s.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2, String(kv[0]) == key {
+                out.append(String(kv[1]).removingPercentEncoding ?? String(kv[1]))
+            }
+        }
+        return out
+    }
+
     private func classifyAPI(_ req: HTTPReq) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
         let urls = fetcher.extractLinks(raw)
@@ -479,17 +518,20 @@ class InvoiceRouter {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
         let urls = fetcher.extractLinks(raw)
         guard !urls.isEmpty else { return .json(["error": "没有提供链接"], status: 400) }
+        // 前端勾选的格式：pdf / xml / ofd / jpg，多值提交；没传就默认前三种
+        let picked = Set(formValues(req, "formats").map { $0.lowercased() })
+        let wanted = picked.isEmpty ? Set(["pdf", "xml", "ofd"]) : picked
         let jid = randomHex(12)
         jobLock.lock()
         jobs[jid] = Job(kind: "process", owner: email, state: "queued")
         jobLock.unlock()
         DispatchQueue.global(qos: .userInitiated).async {
-            self.runProcess(jid: jid, urls: urls, email: email)
+            self.runProcess(jid: jid, urls: urls, wanted: wanted, email: email)
         }
         return .json(["job": jid])
     }
 
-    private func runProcess(jid: String, urls: [String], email: String) {
+    private func runProcess(jid: String, urls: [String], wanted: Set<String>, email: String) {
         updateJob(jid) { $0.state = "running" }
         let token = randomHex(10)
         let out = work.appendingPathComponent(token, isDirectory: true)
@@ -535,7 +577,7 @@ class InvoiceRouter {
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
                     let r = self.fetcher.resolve(url: urlBox.get(i))
-                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r))
+                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r, wanted: wanted))
                     self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
                 }
             }
@@ -552,7 +594,7 @@ class InvoiceRouter {
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
                     let r = self.fetcher.resolve(url: urlBox.get(i), throttle: throttle)
-                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r))
+                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r, wanted: wanted))
                     self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
                 }
             }
@@ -570,7 +612,7 @@ class InvoiceRouter {
                 Thread.sleep(forTimeInterval: 0.25)
                 let isNuonuo = fetcher.classify(urlBox.get(i)) == "nuonuo"
                 if let rec = fetcher.resolve(url: urlBox.get(i), throttle: isNuonuo ? throttle : nil) {
-                    let built = buildRecord(idx: i + 1, url: urls[i], rec: rec)
+                    let built = buildRecord(idx: i + 1, url: urls[i], rec: rec, wanted: wanted)
                     if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
                 }
             }
@@ -598,7 +640,7 @@ class InvoiceRouter {
                 saved[i].removeValue(forKey: "seq")
             }
         }
-        let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out)
+        let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted)
         // 前端要的 manifest：去掉内部 _files
         var publicManifest: [[String: Any]] = []
         for var m in saved {
@@ -609,7 +651,7 @@ class InvoiceRouter {
         let amount: Double = publicManifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
         let zipPath = work.appendingPathComponent(token + ".zip")
         if let data = packed, (try? data.write(to: zipPath)) != nil {
-            saveTokenMeta(token, ["owner": email, "amount": amount])
+            saveTokenMeta(token, ["owner": email, "amount": amount, "buyer": zipBuyer(publicManifest)])
             addToLibrary(token, manifest: publicManifest, owner: email)
         }
         updateJob(jid) { j in
@@ -697,12 +739,41 @@ class InvoiceRouter {
         readJSON(work.appendingPathComponent(token + ".json"))
     }
 
+    /// 打包后的显示名：购买方只有一家就用公司名，多家用「N家购买方」
+    private func zipBuyer(_ manifest: [[String: Any]]) -> String {
+        var names: [String] = []
+        for m in manifest {
+            guard (m["error"] as? String ?? "").isEmpty else { continue }
+            let b = (m["buyer"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let key = b.isEmpty ? "未识别购买方" : b
+            if !names.contains(key) { names.append(key) }
+        }
+        if names.isEmpty { return "未识别购买方" }
+        return names.count == 1 ? names[0] : "\(names.count)家购买方"
+    }
+
     private func downloadAPI(_ token: String, email: String) -> HTTPResp {
         let meta = tokenMeta(token) ?? [:]
         guard (meta["owner"] as? String ?? "") == email else { return .json(["ok": false], status: 403) }
         let zip = work.appendingPathComponent(token + ".zip")
         guard let data = try? Data(contentsOf: zip) else { return HTTPResp(status: 404) }
-        return .data(data, type: "application/zip", extra: ["Content-Disposition": "attachment; filename=\"invoices.zip\""])
+        // 与网页版一致：月.日_总金额元_购买方.zip（日期取当天）
+        let cal = Calendar.current
+        let now = Date()
+        let month = cal.component(.month, from: now)
+        let day = cal.component(.day, from: now)
+        let amount = meta["amount"] as? Double ?? 0
+        var buyer = meta["buyer"] as? String ?? "未识别购买方"
+        for ch in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"] {
+            buyer = buyer.replacingOccurrences(of: ch, with: "_")
+        }
+        if buyer.trimmingCharacters(in: .whitespaces).isEmpty { buyer = "未识别购买方" }
+        let name = String(format: "%d.%d_%.2f元_%@.zip", month, day, amount, buyer)
+        // 中文文件名必须走 filename*=UTF-8''<百分号编码>，且只保留 ASCII 不编码字符
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? "invoices.zip"
+        let cd = "attachment; filename=\"invoices.zip\"; filename*=UTF-8''\(encoded)"
+        return .data(data, type: "application/zip", extra: ["Content-Disposition": cd])
     }
 
     private func pdf2jpgAPI(_ req: HTTPReq) -> HTTPResp {
