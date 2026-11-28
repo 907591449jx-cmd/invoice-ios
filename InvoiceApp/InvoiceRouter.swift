@@ -327,7 +327,7 @@ class InvoiceRouter {
         let j = jsonBody(req)
         let invoices = j["invoices"] as? [[String: Any]] ?? []
         let temp = j["temp"] as? [[String: Any]] ?? []
-        let t = titlesData()
+        var t = titlesData()
         let items = t["items"] as? [[String: Any]] ?? []
         var unmatched: [[String: Any]] = []
         var mismatch: [[String: Any]] = []
