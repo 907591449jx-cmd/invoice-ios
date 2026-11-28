@@ -507,14 +507,48 @@ body.is-busy .btn-action::after{display:none}
   };
 
   const extractUrls = text => {
-    const re = /https?:\/\/[^\s"'<>]+/gi;
+    // 带协议 + 无协议（短信里常见 invoice.sinopec.com/xxxx），与后端 extractLinks 保持一致
+    const withSchema = /https?:\/\/[^\s"'<>]+/gi;
+    const bare = /((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,10}\/[^\s"'<>，。；）)]*)/gi;
     const seen = new Set(), out = [];
+    const trimTail = u => u.replace(/[.,;:!?、，。；：！？）】)\]]+$/, '').trim();
+    const norm = u => {
+      const low = u.toLowerCase();
+      if (low.indexOf('xpyhcd.cn') >= 0) {
+        if (low.startsWith('https://')) return 'http://' + u.slice(8);
+        return low.startsWith('http://') ? u : 'http://' + u;
+      }
+      return /^https?:\/\//i.test(u) ? u : 'https://' + u;
+    };
+    // 去掉列表编号前缀：3.invoice.xxx.com -> invoice.xxx.com
+    const stripNum = s => {
+      const parts = s.split('.');
+      if (parts.length >= 3 && parts[0].length > 0 && parts[0].length <= 2 && /^\d+$/.test(parts[0])) {
+        return parts.slice(1).join('.');
+      }
+      return s;
+    };
     for (const line of splitGlued(text).split(/\r?\n/)) {
       const t = line.trim(); if (!t) continue;
+      const found = [];
       let m;
-      while ((m = re.exec(t))) {
-        const u = m[0].replace(/[.,;:!?、，。；：！？）】)\]]*$/, '').trim();
-        if (u.length >= 10 && !seen.has(u)) { seen.add(u); out.push(u); }
+      withSchema.lastIndex = 0;
+      while ((m = withSchema.exec(t))) {
+        found.push({ i: m.index, len: m[0].length, u: norm(trimTail(m[0])) });
+      }
+      bare.lastIndex = 0;
+      while ((m = bare.exec(t))) {
+        // 前一个字符是域名可用字符说明是从域名中间开始的，跳过
+        const prev = m.index > 0 ? t.charAt(m.index - 1) : '';
+        if (/[a-z0-9.\-]/i.test(prev)) continue;
+        // 已被带协议匹配覆盖
+        if (found.some(f => m.index >= f.i && m.index < f.i + f.len)) continue;
+        const raw = stripNum(trimTail(m[0]));
+        if (raw) found.push({ i: m.index, len: m[0].length, u: norm('https://' + raw) });
+      }
+      found.sort((a, b) => a.i - b.i);
+      for (const f of found) {
+        if (f.u.length >= 10 && !seen.has(f.u)) { seen.add(f.u); out.push(f.u); }
       }
     }
     return out;
