@@ -396,9 +396,40 @@ input{margin-bottom:12px}
   function scrollToCand() {
     const c = $('candCard'); if (c) c.scrollIntoView({behavior:'smooth', block:'start'});
   }
-  function exportTitles() {
+  async function exportTitles() {
     try { toast('正在生成 Excel…'); } catch(e) {}
-    location.href = SC('/api/titles/export');
+    try {
+      const r = await fetch(SC('/api/titles/export'), { credentials: 'same-origin' });
+      if (!r.ok) { toast('导出失败（' + r.status + '）'); return; }
+      const buf = await r.arrayBuffer();
+      if (!buf.byteLength) { toast('导出失败：文件为空'); return; }
+      // 文件名优先取 RFC5987 的 filename*（中文在这里）
+      let fname = '抬头库.xlsx';
+      const cd = r.headers.get('Content-Disposition') || '';
+      const mStar = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+      if (mStar) { try { fname = decodeURIComponent(mStar[1].replace(/["']/g, '').trim()); } catch (e) {} }
+      else { const m1 = cd.match(/filename\s*=\s*["']?([^"';]+)/i); if (m1) fname = m1[1].trim(); }
+      // App 内：转 base64 交给原生保存并弹分享
+      const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.saveFile;
+      if (native) {
+        let bin = '';
+        const bytes = new Uint8Array(buf);
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        native.postMessage({ name: fname, data: btoa(bin) });
+        toast('已生成 ' + fname + '，在弹出菜单里选「存储到文件」');
+      } else {
+        const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fname;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        toast('已开始下载 ' + fname);
+      }
+    } catch (e) { toast('导出出错：' + e.message); }
   }
   function pickImport() { const i = $('impFile'); if (i) i.click(); }
   async function doImport(inp) {
