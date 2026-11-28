@@ -100,6 +100,74 @@ final class License {
         SecItemDelete(q as CFDictionary)
     }
 
+    // MARK: - 算法（纯函数，LicenseSelfTest 直接复用，避免两处实现漂移）
+
+    /// 归一化：只保留 ASCII 字母数字并转大写。
+    /// 与签发脚本 make_card.py 的 norm_device 完全一致。
+    static func normalize(_ s: String) -> String {
+        let up = s.uppercased()
+        let scalars = up.unicodeScalars.filter { sc in
+            (sc.value >= 48 && sc.value <= 57) || (sc.value >= 65 && sc.value <= 90)
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    /// 设备码哈希：SHA256(归一化设备码) 的前 16 字节 hex（32 字符）。
+    /// 与 make_card.py 的 device_hash 完全一致。
+    static func deviceHash(of code: String) -> String {
+        let n = normalize(code)
+        let digest = SHA256.hash(data: Data(n.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return String(hex.prefix(32))
+    }
+
+    /// Base64URL 解码（无 padding）
+    static func b64urlDecode(_ s: String) -> Data? {
+        var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let pad = (4 - t.count % 4) % 4
+        t += String(repeating: "=", count: pad)
+        return Data(base64Encoded: t)
+    }
+
+    /// 卡密校验（不碰 Keychain）。返回 (是否通过, 失败原因)
+    static func check(card raw: String, publicKeyHex: String, deviceHash: String) -> (Bool, String) {
+        let card = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !card.isEmpty else { return (false, "请输入卡密") }
+        let parts = card.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, parts[0] == "DJT1" else { return (false, "卡密格式不正确") }
+        guard let payload = b64urlDecode(parts[1]),
+              let sig = b64urlDecode(parts[2]) else { return (false, "卡密内容损坏") }
+        guard sig.count == 64 else { return (false, "签名长度异常") }
+
+        var d = Data()
+        var hex = publicKeyHex
+        if hex.count % 2 == 1 { hex += "0" }
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            guard let b = UInt8(hex[idx..<next], radix: 16) else { return (false, "内置公钥损坏") }
+            d.append(b)
+            idx = next
+        }
+        guard d.count == 32 else { return (false, "内置公钥损坏") }
+        guard let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: d) else {
+            return (false, "内置公钥无效")
+        }
+        guard pub.isValidSignature(sig, for: payload) else {
+            return (false, "卡密签名无效（可能被修改或伪造）")
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
+            return (false, "卡密内容无法解析")
+        }
+        let v = (obj["v"] as? Int) ?? 0
+        guard v == 1 else { return (false, "卡密版本不兼容") }
+        let dh = (obj["d"] as? String) ?? ""
+        guard dh == deviceHash else { return (false, "卡密与本机设备码不匹配") }
+        let exp = (obj["exp"] as? Double) ?? 0
+        if exp > 0, exp < Date().timeIntervalSince1970 { return (false, "卡密已过期") }
+        return (true, "")
+    }
+
     // MARK: - 设备码
 
     /// 设备码：16 位大写 hex（64 bit 熵）。
@@ -129,25 +197,6 @@ final class License {
             out += c[c.index(c.startIndex, offsetBy: i)..<c.index(c.startIndex, offsetBy: i + 4)]
         }
         return out
-    }
-
-    /// 归一化：只保留 ASCII 字母数字并转大写。
-    /// 与签发脚本 make_card.py 的 norm_device 完全一致。
-    static func normalize(_ s: String) -> String {
-        let up = s.uppercased()
-        let scalars = up.unicodeScalars.filter { sc in
-            (sc.value >= 48 && sc.value <= 57) || (sc.value >= 65 && sc.value <= 90)
-        }
-        return String(String.UnicodeScalarView(scalars))
-    }
-
-    /// 设备码哈希：SHA256(归一化设备码) 的前 16 字节 hex（32 字符）。
-    /// 与 make_card.py 的 device_hash 完全一致。
-    static func deviceHash() -> String {
-        let n = normalize(deviceCode())
-        let digest = SHA256.hash(data: Data(n.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return String(hex.prefix(32))
     }
 
     // MARK: - 试用期
@@ -236,7 +285,7 @@ final class License {
                 }
             }
             // 激活后仍然记录设备码，换机后这个码失效（设备码在 Keychain，换机即换码）
-            if r.deviceHash != deviceHash() {
+            if r.deviceHash != deviceHash(of: deviceCode()) {
                 st.activated = false
                 st.reason = "卡密与当前设备不匹配"
             }
@@ -257,50 +306,26 @@ final class License {
     /// 校验并激活卡密。
     /// 返回 (成功, 提示文案)
     static func activate(card raw: String) -> (Bool, String) {
-        let card = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !card.isEmpty else { return (false, "请输入卡密") }
+        let (ok, why) = check(card: raw, publicKeyHex: PUBLIC_KEY_HEX,
+                              deviceHash: deviceHash(of: deviceCode()))
+        guard ok else { return (false, why) }
 
-        let parts = card.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 3, parts[0] == "DJT1" else {
-            return (false, "卡密格式不正确")
-        }
-        guard let payload = b64urlDecode(parts[1]),
-              let sig = b64urlDecode(parts[2]),
-              let pub = pubKeyData() else {
-            return (false, "卡密内容损坏")
-        }
-        guard sig.count == 64 else { return (false, "签名长度异常") }
-
-        // 验签：对 payload 原始字节验
-        let isValid = pub.isValidSignature(sig, for: payload)
-        guard isValid else { return (false, "卡密签名无效（可能被修改或伪造）") }
-
-        // 解析 payload
-        guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
+        // 重新解出 payload 拿签发信息
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, let payload = b64urlDecode(parts[1]),
+              let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
             return (false, "卡密内容无法解析")
         }
-        let v = (obj["v"] as? Int) ?? 0
-        guard v == 1 else { return (false, "卡密版本不兼容") }
-
-        let dh = (obj["d"] as? String) ?? ""
         let seq = (obj["n"] as? Int) ?? 0
         let issuedAt = (obj["t"] as? Double) ?? 0
         let exp = (obj["exp"] as? Double) ?? 0
 
-        // 设备绑定
-        guard dh == deviceHash() else {
-            return (false, "卡密与本机设备码不匹配（设备码：\(deviceCodeDisplay())）")
-        }
-        // 永久卡 exp=0；有期限的卡检查到期
-        if exp > 0, exp < Date().timeIntervalSince1970 {
-            return (false, "卡密已过期")
-        }
-
         let rec = Record(activatedAt: Date().timeIntervalSince1970,
-                         deviceHash: dh, seq: seq, expiresAt: exp, issuedAt: issuedAt)
+                         deviceHash: deviceHash(of: deviceCode()),
+                         seq: seq, expiresAt: exp, issuedAt: issuedAt)
         guard let data = try? JSONEncoder().encode(rec) else { return (false, "保存失败") }
         guard kcWrite(K_LICENSE, data) else { return (false, "写入授权信息失败") }
-
         return (true, exp > 0 ? "激活成功（限期卡）" : "激活成功（永久有效）")
     }
 
@@ -309,16 +334,7 @@ final class License {
         kcDelete(K_LICENSE)
     }
 
-    // MARK: - Base64URL
-
-    static func b64urlDecode(_ s: String) -> Data? {
-        var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        let pad = (4 - t.count % 4) % 4
-        t += String(repeating: "=", count: pad)
-        return Data(base64Encoded: t)
-    }
-
-    private static func pubKeyData() -> Data? {
+    private static func pubKeyData() -> Curve25519.Signing.PublicKey? {
         var d = Data()
         var hex = PUBLIC_KEY_HEX
         if hex.count % 2 == 1 { hex += "0" }
@@ -330,6 +346,6 @@ final class License {
             idx = next
         }
         guard d.count == 32 else { return nil }
-        return try? Curve25519.Signing.PublicKey(rawRepresentation: d).rawRepresentation
+        return try? Curve25519.Signing.PublicKey(rawRepresentation: d)
     }
 }
