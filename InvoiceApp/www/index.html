@@ -1589,13 +1589,25 @@ body.is-busy .btn-action::after{display:none}
     let ok = 0, fail = 0, amt = 0, done = 0;
     updateStat({total, ok:0, fail:0, amount:0});
     // 诺诺必须串行（浏览器渲染），后端 nuonuoJSON 内部已有 4s 冷却
-    const fetched = [];
-    for (const u of urls) {
-      if (!isRunning) { fetched.push({ err:new Error('已取消') }); continue; }
-      try { fetched.push({ res: await fetchNuonuoFiles(u) }); }
-      catch (e) { fetched.push({ err:e }); }
+    const fetched = new Array(urls.length);
+    for (let i=0; i<urls.length; i++) {
+      const u = urls[i];
+      if (!isRunning) { fetched[i] = { err:new Error('已取消') }; continue; }
+      try { fetched[i] = { res: await fetchNuonuoFiles(u) }; }
+      catch (e) { fetched[i] = { err:e }; }
       done++;
       if (done % 5 === 0 || done === total) log('⏳ 已渲染 ' + done + '/' + total, 'info');
+    }
+    // 3s 节奏下少数条目会撞上「请求频繁」：延迟 6s 后补一次。
+    // 延迟补（而非立刻重试）让限流窗口过去，既补回成功率又不拖慢绝大多数票。
+    const failedIdx = urls.map((_, i) => i).filter(i => fetched[i] && fetched[i].err);
+    if (failedIdx.length) {
+      log('有 ' + failedIdx.length + ' 条需补渲染，稍候重试…', 'info');
+      await sleep(6000);
+      for (const i of failedIdx) {
+        if (!isRunning) break;
+        try { fetched[i] = { res: await fetchNuonuoFiles(urls[i]) }; } catch (e) { /* 保留原错误 */ }
+      }
     }
     for (let i=0; i<urls.length; i++) {
       if (!isRunning) break;
