@@ -15,15 +15,27 @@ struct InvoiceRecord {
     let source: String
 }
 
+/// 一条待处理记录：链接 + 它在输入里的序号。
+/// rid 是前后端唯一的关联键（不再用 URL 字符串当 key，避免两侧各自提取导致对不上）。
+struct LinkItem {
+    /// 稳定 id：同一批里唯一，前端用它把结果对回原始输入行
+    let rid: String
+    /// 1 起，按用户在输入框里的出现顺序
+    let idx: Int
+    /// 规范化后的链接
+    let url: String
+    /// 原始命中的文本（用于展示与排查）
+    let raw: String
+    /// 链接类型：query（查询页，需跟随跳转）/ file（直链 PDF 等）
+    let kind: String
+}
+
 class InvoiceFetcher {
     private let work: URL
     private let fm = FileManager.default
     private let session: URLSession
     private let noRedirectSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
-    /// 跳板探测缓存：原始链接 -> 真实地址（预探测与解析共用，避免重复请求跳板站）
-    private var probeCache: [String: String] = [:]
-    private let probeLock = NSLock()
     private let nnAPI = "https://nnfp.jss.com.cn/sapi/scan2/getIvcDetailShow.do"
 
     init(work: URL) {
@@ -47,41 +59,9 @@ class InvoiceFetcher {
 
     // MARK: - 链接整理 / 分类
 
-    func extractLinks(_ text: String) -> [String] {
-        let ns = text as NSString
-        var found: [(Int, String)] = []
-        var covered: [NSRange] = []
-        func trimTail(_ s: String) -> String {
-            var u = s
-            let tails = "）)，。；;,、:：.!?】]\"'"
-            while let last = u.last, tails.contains(last) { u.removeLast() }
-            return u
-        }
-        // 1) 带协议的链接
-        if let re = try? NSRegularExpression(pattern: "https?://[^\\s<>\"'，。；）)]+", options: []) {
-            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                let u = normalizeScheme(trimTail(ns.substring(with: m.range)))
-                if !u.isEmpty { found.append((m.range.location, u)) }
-                covered.append(m.range)
-            }
-        }
-        // 2) 无协议：短信里常见「请点击invoice.sinopec.com/xxxx」，补 https:// 再收
-        // 用负向后顾代替 \b：中文紧贴字母时 \b 不成立，会从域名中间开始匹配丢前缀
-        let bare = "(?i)(?<![a-z0-9.\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,10}/[^\\s<>\"'，。；）)]*)"
-        if let re = try? NSRegularExpression(pattern: bare, options: []) {
-            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                if covered.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) { continue }
-                let raw = stripListNumber(trimTail(ns.substring(with: m.range)))
-                guard !raw.isEmpty else { continue }
-                found.append((m.range.location, normalizeScheme("https://" + raw)))
-            }
-        }
-        // 按出现位置排序，和用户粘贴顺序一致
-        found.sort { $0.0 < $1.0 }
-        var out: [String] = []
-        for (_, u) in found where !out.contains(u) { out.append(u) }
-        return out
-    }
+    // 旧的 extractLinks 已移除，统一走 parseItems（唯一权威实现）。
+    // 保留的只有它内部用到的两个私有工具：trimTail 已在 parseItems 内联，
+    // stripListNumber / normalizeScheme 仍是公共工具。
 
     /// 去掉编号前缀：「3.invoice.sinopec.com/xxx」里的「3.」是列表序号，不是域名
     private func stripListNumber(_ s: String) -> String {
@@ -93,6 +73,82 @@ class InvoiceFetcher {
             return parts.dropFirst().joined(separator: ".")
         }
         return s
+    }
+
+    // MARK: - 权威解析（前后端唯一来源）
+
+    /// 解析输入文本，返回逐条带序号的记录。
+    ///
+    /// 这是**唯一权威**的解析实现：前端不再自己提取 URL，避免两侧正则不一致
+    /// 导致「同段输入 → 两份不同 URL 列表」，进而金额查表 MISS、条数对不上。
+    ///
+    /// 逐行处理：一行内的链接按出现顺序取，与用户粘贴顺序严格一致；
+    /// 一行多条时按行内序号依次排开，不会跨行错位。
+    func parseItems(_ text: String) -> [LinkItem] {
+        var out: [LinkItem] = []
+        var seen: Set<String> = []
+        // 带协议
+        let withSchema = "https?://[^\\s<>\"'，。；）),、]+"
+        // 无协议裸域名（负向后顾避免从域名中间开始匹配）
+        let bare = "(?i)(?<![a-z0-9.\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,10}/[^\\s<>\"'，。；）),、]*)"
+
+        let lines = text.components(separatedBy: .newlines)
+        for (lineNo, rawLine) in lines.enumerated() {
+            let ns = rawLine as NSString
+            if ns.length == 0 { continue }
+            var found: [(Int, String)] = []
+            var covered: [NSRange] = []
+
+            func trimTail(_ s: String) -> String {
+                var u = s
+                let tails = "）)，。；;,、:：.!?】]\"'"
+                while let last = u.last, tails.contains(last) { u.removeLast() }
+                return u
+            }
+
+            // 1) 带协议的链接
+            if let re = try? NSRegularExpression(pattern: withSchema, options: []) {
+                for m in re.matches(in: rawLine, range: NSRange(location: 0, length: ns.length)) {
+                    let u = normalizeScheme(trimTail(ns.substring(with: m.range)))
+                    if !u.isEmpty { found.append((m.range.location, u)) }
+                    covered.append(m.range)
+                }
+            }
+            // 2) 无协议：短信里常见「请点击invoice.sinopec.com/xxxx」
+            if let re = try? NSRegularExpression(pattern: bare, options: []) {
+                for m in re.matches(in: rawLine, range: NSRange(location: 0, length: ns.length)) {
+                    if covered.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) { continue }
+                    let raw = stripListNumber(trimTail(ns.substring(with: m.range)))
+                    guard !raw.isEmpty else { continue }
+                    found.append((m.range.location, normalizeScheme("https://" + raw)))
+                }
+            }
+            // 行内按出现位置排序
+            found.sort { $0.0 < $1.0 }
+            for (_, u) in found {
+                // 同一链接重复出现只算一条（与原行为一致），但保留首次出现的序号
+                if seen.contains(u) { continue }
+                seen.insert(u)
+                out.append(LinkItem(rid: "L\(out.count + 1)", idx: out.count + 1,
+                                    url: u, raw: u, kind: kindOf(url: u)))
+            }
+        }
+        return out
+    }
+
+    /// 链接类型：query = 查询页（要跟随跳转），file = 直链（PDF/OFD/XML 等）
+    func kindOf(url: String) -> String {
+        guard let u = URL(string: url) else { return "query" }
+        let ext = (u.path as NSString).pathExtension.lowercased()
+        if ["pdf", "ofd", "xml", "zip", "jpg", "jpeg", "png", "gif", "bmp", "webp"].contains(ext) {
+            return "file"
+        }
+        return "query"
+    }
+
+    /// 只取链接（保持旧接口语义，供其它调用方使用）
+    func extractLinks(_ text: String) -> [String] {
+        parseItems(text).map { $0.url }
     }
 
     /// 老跳板站只支持 http（如 xpyhcd.cn 用 https 会超时），其余统一 https
@@ -192,6 +248,34 @@ class InvoiceFetcher {
         return (code, loc, cookies)
     }
 
+    /// 手机端直接跟随重定向，拿到最终地址（最多 6 跳）。
+    ///
+    /// 用于 cha.php?oid= 这类查询页：它自己会 302 到真 PDF 地址，
+    /// 这里让系统 URLSession 在手机上把跳转走完，不依赖任何中转服务，
+    /// 也不需要「先探测再回传」—— 一步到位，不会因探测阶段超时而整批漏项。
+    ///
+    /// 返回最终 URL；不是查询页（无跳转）时返回原地址。
+    func followToFinal(_ url: String, maxHops: Int = 6) -> String? {
+        var current = url
+        var visited: Set<String> = []
+        for _ in 0..<maxHops {
+            guard visited.insert(current).inserted else { return current }   // 死循环保护
+            guard let u = URL(string: current) else { return nil }
+            // 已是发票文件直链，不必再跳
+            if kindOf(url: current) == "file" { return current }
+            guard let hop = redirectLocation(current) else { return current }
+            let code = hop.0, loc = hop.1
+            // 200 且没有 Location：说明这个地址本身就是内容页，直接用
+            if code == 200 && loc.isEmpty { return current }
+            // 3xx 必须带 Location，否则无从继续
+            guard !loc.isEmpty else { return current }
+            guard let next = URL(string: loc, relativeTo: u)?.absoluteString else { return current }
+            if next == current { return current }
+            current = next
+        }
+        return current
+    }
+
     // MARK: - 统一取数
 
     func resolve(url: String, metaOnly: Bool = false, throttle: NuonuoThrottle? = nil, progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
@@ -202,46 +286,18 @@ class InvoiceFetcher {
         case "sinopec": return resolveSinopec(url: url, metaOnly: metaOnly)
         case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
         default:
-            // 陌生链接：若 path 末尾不是文件扩展名，先探一次跳板拿真实地址
-            if needsProbe(url) {
-                probeLock.lock()
-                let cached = probeCache[url]
-                probeLock.unlock()
-                if let real = cached ?? probeRedirect(url) {
-                    if let rec = resolveKnown(url: real, metaOnly: metaOnly, throttle: throttle) { return rec }
+            // 陌生链接：path 末尾不是文件扩展名 → 多半是查询页（cha.php?oid=…）。
+            // 手机端直接跟随它的 302 拿真 PDF 地址，不再「先探测再回传」，
+            // 这样每条链接独立完成，不会因批量探测阶段超时被整批漏掉。
+            if kindOf(url: url) == "query" {
+                if let finalURL = followToFinal(url) {
+                    if finalURL != url {
+                        if let rec = resolveKnown(url: finalURL, metaOnly: metaOnly, throttle: throttle) { return rec }
+                    }
                 }
             }
             return resolveDirect(url: url, metaOnly: metaOnly)
         }
-    }
-
-    /// path 末尾不是常见发票文件扩展名 → 可能是跳板页，值得探测一次
-    func needsProbe(_ url: String) -> Bool {
-        guard let u = URL(string: url) else { return false }
-        let seg = (u.path as NSString).lastPathComponent
-        let ext = (seg as NSString).pathExtension.lowercased()
-        let fileExts: Set<String> = ["pdf", "ofd", "xml", "zip", "jpg", "jpeg", "png", "gif", "bmp", "webp"]
-        return !fileExts.contains(ext)
-    }
-
-    /// 探测跳板链接的真实地址（供批量预探测使用）
-    func probeRedirect(_ url: String) -> String? {
-        probeLock.lock()
-        if let hit = probeCache[url] { probeLock.unlock(); return hit }
-        probeLock.unlock()
-        guard let hop = redirectLocation(url) else { return nil }
-        let loc = hop.1
-        guard !loc.isEmpty else { return nil }
-        guard let next = URL(string: loc, relativeTo: URL(string: url))?.absoluteString else { return nil }
-        guard next != url else { return nil }
-        probeLock.lock(); probeCache[url] = next; probeLock.unlock()
-        return next
-    }
-
-    /// 探测跳板目标并转交对应解析器（对应 Python 的 _resolve_via_redirect）
-    private func resolveViaRedirect(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil) -> InvoiceRecord? {
-        guard let next = probeRedirect(url) else { return nil }
-        return resolveKnown(url: next, metaOnly: metaOnly, throttle: throttle)
     }
 
     /// 按已知真实地址走对应解析器（不再二次探测）
