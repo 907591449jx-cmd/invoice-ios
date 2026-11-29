@@ -117,6 +117,7 @@ class InvoiceRouter {
             if let blocked = licenseBlocked(email) { return blocked }
             return downloadAPI(String(p.dropFirst("/api/download/".count)), email: email)
         }
+        if p == "/api/nuonuo/prefetch" && req.method == "POST" { return nuonuoPrefetchAPI(req) }
         if p == "/api/nuonuo/files" && req.method == "POST" {
             if let blocked = licenseBlocked(email) { return blocked }
             return nuonuoFilesAPI(req)
@@ -788,6 +789,30 @@ class InvoiceRouter {
 
     /// 批量校验：解析输入并报告每条链接的类型与可用性
     /// 后端唯一权威解析（前端不再自己提取），返回逐条明细，前端据此做预检提示
+    /// 批量预解析 cha.php 跳板：并行只做第一跳拿 nnfp 短链。
+    /// 这一步慢（2~6s/条）但不触发诺诺风控，并行后 6 条从 ~20s 降到 ~5s。
+    private func nuonuoPrefetchAPI(_ req: HTTPReq) -> HTTPResp {
+        let raw = req.headers["content-type"]?.contains("json") == true
+            ? (jsonBody(req)["urls"] as? [String] ?? []) : []
+        guard !raw.isEmpty else { return .json(["ok": false, "error": "缺少链接"], status: 400) }
+        var result = [String](repeating: "", count: raw.count)
+        let lock = NSLock()
+        let grp = DispatchGroup()
+        let sem = DispatchSemaphore(value: 8)   // 跳板站不限流，8 路并行
+        for i in raw.indices {
+            sem.wait(); grp.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { sem.signal(); grp.leave() }
+                if let short = self.fetcher.chaFirstHop(raw[i]) {
+                    lock.lock(); result[i] = short; lock.unlock()
+                }
+            }
+        }
+        grp.wait()
+        // 返回数组：原链接 -> 短链（解析失败为空串，前端回退用原链接）
+        return .json(["ok": true, "shorts": result])
+    }
+
     /// 诺诺浏览器渲染取数：返回文件 URL 与元数据，交给前端直连下载/转图/打包。
     /// 后端只做「拿 JSON」这一步（必须在 App 内用 WKWebView，前端无法开子 WebView）。
     private func nuonuoFilesAPI(_ req: HTTPReq) -> HTTPResp {
