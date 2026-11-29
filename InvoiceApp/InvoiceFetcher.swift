@@ -1171,11 +1171,14 @@ class InvoiceFetcher {
         let no = record["invoice_no"] as? String ?? ""
         var names: [String] = []
         var paths: [String] = []
+        var nameMap: [String: String] = [:]   // 格式 -> 真实文件名（日志里逐格式显示）
         func put(_ data: Data, _ fmt: String) {
             guard let rel = writeFile(data, fmt: fmt, seq: 0, buyer: buyer, amount: amount,
                                      no: no, out: out, byBuyer: byBuyer) else { return }
-            names.append((rel as NSString).lastPathComponent)
+            let base = (rel as NSString).lastPathComponent
+            names.append(base)
             paths.append(rel)
+            nameMap[fmt.uppercased()] = base
         }
         for (fmt, data) in downloaded {
             guard saveFmts.contains(normFmt(fmt)) else { continue }
@@ -1194,8 +1197,9 @@ class InvoiceFetcher {
         if names.isEmpty, (record["error"] as? String ?? "").isEmpty {
             record["error"] = FetchError.saveFailed
         }
-        // files 保持「格式名」用于日志显示（格式：PDF、XML）；真实文件名放内部字段
+        // files 保持「格式名」；真实文件名放内部字段，供日志逐格式显示
         record["_paths"] = paths
+        record["_nameMap"] = nameMap
     }
 
     /// 写一个文件到「格式/（购买方/）」目录，返回相对路径；seq>0 时加序号前缀
