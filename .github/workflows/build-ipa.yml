@@ -3,6 +3,13 @@ name: Build 发票工具 IPA
 on:
   workflow_dispatch:
   push:
+    # 只在 App 源码变化时才构建。
+    # 撤销卡密只改 license-revoke.json（在仓库根，不在 InvoiceApp/ 下），
+    # 不该触发一次完整 IPA 编译 —— 纯浪费 Actions 配额和时间。
+    paths:
+      - 'InvoiceApp/**'
+      - '.github/workflows/build-ipa.yml'
+      - 'project.yml'
 
 jobs:
   build:
@@ -15,6 +22,11 @@ jobs:
 
       - name: Generate project
         run: xcodegen generate
+
+      - name: CryptoKit 卡密互通自检
+        run: |
+          swiftc -o /tmp/selftest InvoiceApp/LicenseSelfTest.swift tools/selftest-main.swift
+          /tmp/selftest
 
       - name: Build unsigned app
         run: |
