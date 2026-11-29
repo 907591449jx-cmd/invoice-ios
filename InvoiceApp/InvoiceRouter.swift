@@ -770,13 +770,13 @@ class InvoiceRouter {
     /// 后端唯一权威解析（前端不再自己提取），返回逐条明细，前端据此做预检提示
     private func classifyAPI(_ req: HTTPReq) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
-        let items = fetcher.parseItems(raw)
+        let items = self.fetcher.parseItems(raw)
         var types: [String: Int] = [:]
         var query = 0
         var file = 0
         var details: [[String: Any]] = []
         for it in items {
-            let t = fetcher.classify(it.url)
+            let t = self.fetcher.classify(it.url)
             types[t] = (types[t] ?? 0) + 1
             if it.kind == "query" { query += 1 } else { file += 1 }
             details.append(["rid": it.rid, "idx": it.idx, "url": it.url,
@@ -791,7 +791,7 @@ class InvoiceRouter {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
         // 后端是唯一解析权威：前端不再自己提取 URL，避免两侧正则不一致
         // 导致「同段输入 → 两份 URL 列表」，进而金额查表 MISS、条数对不上
-        let items = fetcher.parseItems(raw)
+        let items = self.fetcher.parseItems(raw)
         guard !items.isEmpty else { return .json(["error": "没有提供链接"], status: 400) }
         let urls = items.map { $0.url }
         // 前端勾选的格式：pdf / xml / ofd / jpg，多值提交；没传就默认前三种
@@ -844,13 +844,14 @@ class InvoiceRouter {
         var nuonuoIdx: [Int] = []
         var otherIdx: [Int] = []
         for i in urls.indices {
-            if fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            if self.fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
         }
         throttle.primeForBatch(nuonuoIdx.count)
 
         // 处理一条：写结果 + 推进进度
-        let handle: (Int) -> Void = { i in
-            let isNuonuo = fetcher.classify(urls[i]) == "nuonuo"
+        let handle: (Int) -> Void = { [weak self] i in
+            guard let self = self else { return }
+            let isNuonuo = self.fetcher.classify(urls[i]) == "nuonuo"
             let r = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil)
             let done = recBox.put(i, self.buildRecord(idx: i + 1, rid: items[i].rid,
                                                       url: urls[i], kind: items[i].kind,
@@ -896,8 +897,8 @@ class InvoiceRouter {
         for i in failedIdx {
             if jobCancelled(jid) { break }
             Thread.sleep(forTimeInterval: 0.25)
-            let isNuonuo = fetcher.classify(urls[i]) == "nuonuo"
-            if let rec = fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil) {
+            let isNuonuo = self.fetcher.classify(urls[i]) == "nuonuo"
+            if let rec = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil) {
                 let built = buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
                                         kind: items[i].kind, rec: rec, wanted: wanted)
                 if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
@@ -928,7 +929,7 @@ class InvoiceRouter {
                 saved[i].removeValue(forKey: "seq")
             }
         }
-        let packed = fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
+        let packed = self.fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
         // 前端要的 manifest：去掉内部 _files
         var publicManifest: [[String: Any]] = []
         for var m in saved {
@@ -954,7 +955,7 @@ class InvoiceRouter {
     private func amountAPI(_ req: HTTPReq, email: String) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
         // 与 process 一样：后端唯一权威解析，rid 做前后端关联键
-        let items = fetcher.parseItems(raw)
+        let items = self.fetcher.parseItems(raw)
         if items.isEmpty { return .json(["amounts": [:], "buyers": [:], "tax_ids": [:]]) }
         let jid = randomHex(12)
         jobLock.lock()
@@ -978,13 +979,14 @@ class InvoiceRouter {
         var nuonuoIdx: [Int] = []
         var otherIdx: [Int] = []
         for i in urls.indices {
-            if fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            if self.fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
         }
         throttle.primeForBatch(nuonuoIdx.count)
         let box = AmountBox()
 
-        let handle: (Int) -> Void = { i in
-            let isNN = fetcher.classify(urls[i]) == "nuonuo"
+        let handle: (Int) -> Void = { [weak self] i in
+            guard let self = self else { return }
+            let isNN = self.fetcher.classify(urls[i]) == "nuonuo"
             let r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil)
             let done = box.put(items[i].rid, r)
             self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
@@ -1023,8 +1025,8 @@ class InvoiceRouter {
         for i in missing {
             if jobCancelled(jid) { break }
             Thread.sleep(forTimeInterval: 0.25)
-            let isNN = fetcher.classify(urls[i]) == "nuonuo"
-            if let r = fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil),
+            let isNN = self.fetcher.classify(urls[i]) == "nuonuo"
+            if let r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil),
                (r.meta["amount"] as? Double) != nil {
                 _ = box.put(items[i].rid, r)
             }
@@ -1279,7 +1281,7 @@ class InvoiceRouter {
         guard let data = bodyData(req), data.count > 5, data.prefix(5) == Data("%PDF-".utf8) else {
             return .json(["ok": false, "error": "不是有效的 PDF 文件"], status: 400)
         }
-        guard let jpg = fetcher.pdfToJpg(data) else {
+        guard let jpg = self.fetcher.pdfToJpg(data) else {
             return .json(["ok": false, "error": "转换失败"], status: 400)
         }
         return .data(jpg, type: "image/jpeg")
@@ -1287,7 +1289,7 @@ class InvoiceRouter {
 
     private func kunlunZipAPI(_ req: HTTPReq) -> HTTPResp {
         let url = formValue(req, "url")
-        guard !url.isEmpty, let data = fetcher.downloadBytes(url) else {
+        guard !url.isEmpty, let data = self.fetcher.downloadBytes(url) else {
             return .json(["ok": false, "error": "下载失败"], status: 400)
         }
         return .data(data, type: "application/zip")
