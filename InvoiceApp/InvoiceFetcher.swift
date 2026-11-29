@@ -521,6 +521,14 @@ class InvoiceFetcher {
         return failed(FetchError.emptyData + "（浏览器渲染未取到发票数据）")
     }
 
+    /// 诺诺浏览器渲染，返回原始 JSON（供前端直连下载用）。
+    /// 只做渲染取数，不下载文件、不落盘 —— 下载/转图/打包全交给前端。
+    func nuonuoJSON(_ url: String) -> [String: Any]? {
+        guard let j = NuonuoBrowser.shared.fetchJSON(url),
+              (j["status"] as? String) == "0000" else { return nil }
+        return j
+    }
+
     /// 从接口 JSON 构建记录：快速通道与浏览器兜底共用，两条路径行为一致
     private func recordFromNuonuoJSON(_ json: [String: Any], metaOnly: Bool) -> InvoiceRecord? {
         guard let data = json["data"] as? [String: Any],
