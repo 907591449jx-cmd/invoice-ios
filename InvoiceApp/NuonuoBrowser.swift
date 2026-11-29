@@ -14,24 +14,62 @@ final class NuonuoBrowser {
     /// 串行 0.4s/张稳定。稳定性优先，不提速。
     private let gate = DispatchSemaphore(value: 1)
 
-    /// 取数：串行 + 每张之间固定 4s 间隔。
-    /// 实测：重试反而触发业务限流（「请求频繁」），越重试越失败越慢。
-    /// 匀速 4s 无重试 15/16 成功、4.5s/张；无间隔+重试3次只有 12/16、10.5s/张。
+    /// 取数：串行 + 每张之间 3s 冷却（稳定与速度折中）。
+    /// 渲染成功的 JSON 落盘缓存：同一链接重试/重复/下次处理都能秒出，不再渲染。
+    /// 实测：4s 间隔 47/48 成功；3s 约 34/48，失败项由上层延迟补一次兜回。
     func fetchJSON(_ url: String) -> [String: Any]? {
         guard !Thread.isMainThread else { return nil }
+        // 命中缓存直接返回，不占渲染名额、不受限流影响
+        if let cached = Self.cachedJSON(url) { return cached }
         gate.wait()
         defer { gate.signal() }
-        // 每张之间留 4s 冷却，让源站限流窗口恢复（实测最优节奏）
+        // 双重检查：等门期间别的线程可能已经渲染好同一条
+        if let cached = Self.cachedJSON(url) { return cached }
         if lastFetch > 0 {
-            let wait = 4.0 - (Date().timeIntervalSince1970 - lastFetch)
+            let wait = 3.0 - (Date().timeIntervalSince1970 - lastFetch)
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         }
         lastFetch = Date().timeIntervalSince1970
         guard let j = BrowserSession(url: url, timeout: 12).fetch(),
               (j["status"] as? String) == "0000" else { return nil }
+        Self.saveCache(url, json: j)
         return j
     }
     private var lastFetch: TimeInterval = 0
+
+    // MARK: - 渲染结果缓存（Documents/nuonuo_cache/<hash>.json，7 天有效）
+    private static let cacheDir: URL? = {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let c = d.appendingPathComponent("nuonuo_cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: c, withIntermediateDirectories: true)
+        return c
+    }()
+    private static let cacheTTL: TimeInterval = 7 * 86400
+
+    private static func cacheFile(_ url: String) -> URL? {
+        guard let dir = cacheDir else { return nil }
+        // 用 stable hash 做文件名，避免长 URL / 特殊字符
+        var h: UInt64 = 14695981039346656037
+        for b in url.utf8 { h ^= UInt64(b); h = h &* 1099511628211 }
+        return dir.appendingPathComponent(String(format: "%016llx.json", h))
+    }
+
+    private static func cachedJSON(_ url: String) -> [String: Any]? {
+        guard let f = cacheFile(url),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: f.path),
+              let mod = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(mod) < cacheTTL,
+              let d = try? Data(contentsOf: f),
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+              (j["status"] as? String) == "0000" else { return nil }
+        return j
+    }
+
+    private static func saveCache(_ url: String, json: [String: Any]) {
+        guard let f = cacheFile(url),
+              let d = try? JSONSerialization.data(withJSONObject: json) else { return }
+        try? d.write(to: f, options: .atomic)
+    }
 }
 
 /// 单次渲染会话：自己的 WebView + 状态，并发之间完全隔离
