@@ -917,22 +917,43 @@ class InvoiceRouter {
             }
         }
 
-        // 统一并发池：6 路（对石化/直链足够快，又不触发站点限流）
+        // 两个独立池：诺诺串行慢（每条 4s 冷却），不能让它占满 worker
+        // 把 jss PDF / 石化直链饿死 —— 之前 48 条诺诺占满 6 路，11 条直链
+        // 排在后面跑不上，表现就是「进度不动、日志无反应」。
         let pending = urls.indices.filter { items[$0].skip == nil }
-        if !pending.isEmpty {
-            let sem = DispatchSemaphore(value: 6)
-            let grp = DispatchGroup()
-            for i in pending {
+        func isNuonuoCandidate(_ url: String) -> Bool {
+            guard let u = URL(string: url) else { return false }
+            let host = (u.host ?? "").lowercased()
+            if host.contains("nnfp.jss.com.cn") { return true }
+            if u.path.contains("cha.php") { return true }   // 查询页基本都跳诺诺
+            return false
+        }
+        let directIdx = pending.filter { !isNuonuoCandidate(urls[$0]) }
+        let nnPoolIdx = pending.filter { isNuonuoCandidate(urls[$0]) }
+        let grp = DispatchGroup()
+        // 直链池：4 路，几秒跑完，进度立刻推进
+        if !directIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 4)
+            for i in directIdx {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
-                    // 取消后不再接新任务，但已在跑的会跑完（保证结果完整）
                     if !self.jobCancelled(jid) { handle(i) }
                 }
             }
-            // 等所有 worker 真正跑完，不设硬顶超时 —— 每条都要有结果
-            grp.wait()
         }
+        // 诺诺池：2 路，每路进 handle 后各自串行渲染（浏览器内部还有 4s 冷却）
+        if !nnPoolIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 2)
+            for i in nnPoolIdx {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if !self.jobCancelled(jid) { handle(i) }
+                }
+            }
+        }
+        grp.wait()
 
         // 3) 失败项重试（网络抖动/瞬时限流多数能救回）
         let failedIdx = (0..<total).filter { i in
@@ -1087,20 +1108,37 @@ class InvoiceRouter {
             self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
         }
 
-        // 4 路并发（比下载少，避免与下载流程叠加打满源站）
+        // 与 runProcess 同样分池：诺诺慢（4s 冷却）不能饿死直链
         let pending = urls.indices.filter { items[$0].skip == nil }
-        if !pending.isEmpty {
+        func isNN(_ url: String) -> Bool {
+            guard let u = URL(string: url) else { return false }
+            let host = (u.host ?? "").lowercased()
+            return host.contains("nnfp.jss.com.cn") || u.path.contains("cha.php")
+        }
+        let directIdx = pending.filter { !isNN(urls[$0]) }
+        let nnIdx = pending.filter { isNN(urls[$0]) }
+        let grp = DispatchGroup()
+        if !directIdx.isEmpty {
             let sem = DispatchSemaphore(value: 4)
-            let grp = DispatchGroup()
-            for i in pending {
+            for i in directIdx {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
                     if !self.jobCancelled(jid) { handle(i) }
                 }
             }
-            grp.wait()
         }
+        if !nnIdx.isEmpty {
+            let sem = DispatchSemaphore(value: 2)
+            for i in nnIdx {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if !self.jobCancelled(jid) { handle(i) }
+                }
+            }
+        }
+        grp.wait()
 
         // 3) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
         let missing = (0..<total).filter { i in
