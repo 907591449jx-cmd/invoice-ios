@@ -1018,7 +1018,9 @@ class InvoiceFetcher {
             amtRaw = pick(["TotalTax-includedAmount", "TotalTaxIncludedAmount", "TotaltaxIncludedAmount", "jshj", "Jshj", "sumamount", "SumAmount"], b)
         }
         if amtRaw.isEmpty {
-            amtRaw = pick(["TotalTax-includedAmount", "jshj", "Jshj", "sumamount", "SumAmount"])
+            // jss 数电票：金额写在 <Amount>（价税合计），BasicInformation 里是 TotalTax-includedAmount
+            amtRaw = pick(["TotalTax-includedAmount", "TotalTaxIncludedAmount", "TotaltaxIncludedAmount",
+                           "jshj", "Jshj", "sumamount", "SumAmount", "Amount"])
         }
         if amtRaw.isEmpty {
             var sum = 0.0
