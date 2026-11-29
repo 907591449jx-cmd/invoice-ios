@@ -729,10 +729,19 @@ body.is-busy .btn-action::after{display:none}
   };
   // 停表：清 interval + 清 startTime，双保险。保留最后一次读数。
   const stopTimer = () => {
-    if (timerId) clearInterval(timerId);
-    timerId = null;
-    tickTimer();
+    // 定格读数：先算最终值写入，再清 interval、清 startTime。
+    // 即使 tickTimer 因元素缺失抛异常也不影响停表。
+    if (startTime) {
+      try { const el = $('statTime'); if (el) el.textContent = ((Date.now()-startTime)/1000).toFixed(1) + 's'; } catch(e) {}
+    }
+    if (timerId !== null) { clearInterval(timerId); timerId = null; }
     startTime = null;
+  };
+  // 统一收尾：所有流程都通过它，保证停表 + 亮按钮 + 恢复状态，绝不被渲染/兜底卡住。
+  const finishRun = (hasResult) => {
+    stopTimer();
+    setRunning(false);
+    if (hasResult && (token || dlFiles.length)) btnPack.disabled = false;
   };
   // 顶栏：静止保持通透（液态感），一滚动就转实，保证标题永远清晰
   let lastScrolled = false;
@@ -1686,7 +1695,7 @@ body.is-busy .btn-action::after{display:none}
     renderBuyerSummary(); reportBuyerInfo();  // 不等待：抬头库对比是异步的，不能卡住收尾
     totalAmt = amt;
     btnPack.disabled = false;
-    stopTimer(); setRunning(false);
+    finishRun(true);
     log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
     return { ok, fail, amount:amt };
   };
@@ -1799,7 +1808,7 @@ body.is-busy .btn-action::after{display:none}
     await reportBuyerInfo();
     totalAmt = amt;   // 打包文件名与明细表用：金额必须在这里设置，否则导出显示 0.00
     btnPack.disabled = false;
-    stopTimer(); setRunning(false);
+    finishRun(true);
     log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
     return { ok, fail, amount:amt };
   };
@@ -2078,10 +2087,10 @@ body.is-busy .btn-action::after{display:none}
       // 前端就报 Unexpected token '<'。异步化后单次请求毫秒级，彻底规避。
       const r = await fetch(SC('/api/process'), { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body: body.toString() });
       const first = await r.json();
-      if (r.status === 402) { await window.__needLicense(r, first); stopTimer(); setRunning(false); return null; }
-      if (!r.ok || first.error) { log('处理失败：' + (first.error||r.status), 'err'); stopTimer(); setRunning(false); return null; }
+      if (r.status === 402) { await window.__needLicense(r, first); finishRun(false); return null; }
+      if (!r.ok || first.error) { log('处理失败：' + (first.error||r.status), 'err'); finishRun(false); return null; }
       const job = first.job;
-      if (!job) { log('处理失败：响应异常', 'err'); stopTimer(); setRunning(false); return null; }
+      if (!job) { log('处理失败：响应异常', 'err'); finishRun(false); return null; }
       currentJob = job;
       const bc = $('btnCancel'); if (bc) bc.style.display = 'inline-block';
       let data = null;
@@ -2099,7 +2108,7 @@ body.is-busy .btn-action::after{display:none}
         try {
           const rs = await fetch(SC('/api/process/status/' + encodeURIComponent(job)));
           if (rs.ok) st = await rs.json();
-          else if (rs.status === 404) { log('处理失败：任务不存在或已过期（服务可能已重启）', 'err'); stopTimer(); setRunning(false); return null; }
+          else if (rs.status === 404) { log('处理失败：任务不存在或已过期（服务可能已重启）', 'err'); finishRun(false); return null; }
         } catch(e) { st = null; }   // 单次轮询抖动不算失败，继续等
         if (st) {
           if (st.state !== lastState) {
@@ -2128,38 +2137,45 @@ body.is-busy .btn-action::after{display:none}
             }
           }
           if (st.state === 'done') { data = st; break; }
-          if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); stopTimer(); setRunning(false); return null; }
+          if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); finishRun(false); return null; }
         }
         if (Date.now() - t0 > budget) {
           log('处理超时，停止等待（服务端可能仍在继续，可稍后重试）', 'err');
-          stopTimer(); setRunning(false); return null;
+          finishRun(false); return null;
         }
       }
       currentJob = null;
       token = data.token;
-      // ===== 收尾第一优先：拿到 done 立刻停表 + 亮按钮，绝不被后续任何异步卡住 =====
+      // ===== 收尾第一优先：拿到 done 立刻停表 + 亮按钮 =====
       updateStat(data.summary);
-      btnPack.disabled = false;
-      stopTimer(); setRunning(false);
-      // 结果渲染与失败兜底全部 fire-and-forget，不 await、不阻塞收尾。
-      // 之前 await rescueFailures（5 条 × 浏览器渲染）会卡 60s+，导致计时不停、按钮全灰。
-      renderResults(data.manifest, true).catch(() => {});
-      rescueFailures(data.manifest || []).then(saved => {
-        if (saved) {
-          const okN = (data.manifest || []).filter(m => !m.error && !m.skipped).length;
-          const amtN = (data.manifest || []).reduce((a, m) => a + (Number(m.amount) || 0), 0);
-          updateStat({ ...data.summary, ok: okN, fail: data.summary.fail - saved, amount: amtN });
+      finishRun(true);
+
+      // 失败处理流水线（全部异步，不挡收尾）：
+      //   1) 兜底：仅对仍失败的链接做一次浏览器渲染重试
+      //   2) 定稿渲染：兜底后还失败的就定稿（失败即时显示过，这里只补成功项）
+      //   3) 抬头库对比 → 日志最下面显示购买方统计（与中石油一致）
+      (async () => {
+        const manifest = data.manifest || [];
+        try {
+          const saved = await rescueFailures(manifest);
+          if (saved) {
+            const okN = manifest.filter(m => !m.error && !m.skipped).length;
+            const amtN = manifest.reduce((a, m) => a + (Number(m.amount) || 0), 0);
+            updateStat({ ...data.summary, ok: okN, fail: Math.max(0, data.summary.fail - saved), amount: amtN });
+          }
+        } catch(e) {}
+        // 定稿渲染：跳过已在实时日志显示过的成功项，只补统计与失败归类
+        try { await renderResults(manifest, true); } catch(e) {}
+        // 完成文案 → 抬头对比 → 购买方统计放最下面
+        if (data.cancelled) {
+          log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail + ' 条，可直接打包已完成的', 'warn');
+        } else {
+          log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
         }
-      }).catch(() => {});
-      // 完成文案放最后：打包按钮亮了、计时停了，才说「完成」
-      if (data.cancelled) {
-        log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
-            + ' 条，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
-      } else {
-        log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
-      }
+        try { await reportBuyerInfo(); } catch(e) {}
+      })();
       return data;
-    } catch(e) { log('请求出错：' + e.message, 'err'); stopTimer(); setRunning(false); return null; }
+    } catch(e) { log('请求出错：' + e.message, 'err'); finishRun(false); return null; }
   };
   const renderResults = async (manifest, liveShown) => {
     lastFailedUrls = [];
@@ -2297,9 +2313,7 @@ body.is-busy .btn-action::after{display:none}
     } finally {
       // 兜底：无论哪条流程异常/卡在收尾，都必须停表、恢复按钮。
       // 之前「链接都处理完还在跑秒、开始处理/打包下载灰」就是收尾 await 卡住。
-      stopTimer();   // 幂等：无条件清，防止任何残留 interval
-      setRunning(false);
-      if (token || dlFiles.length) btnPack.disabled = false;
+      finishRun(true);   // 统一收尾：幂等，绝不被任何残留卡住
     }
   };
   // 合计：只统计金额与购买方公司名称，不下载、不保存任何文件
@@ -2457,8 +2471,7 @@ body.is-busy .btn-action::after{display:none}
     } catch (e) {
       log('统计出错：' + (e && e.message ? e.message : e), 'err');
     } finally {
-      stopTimer();              // 幂等：任何异常/卡住都保证停表
-      setRunning(false);
+      finishRun(false);         // 统一收尾：合计不需要打包按钮
     }
   };
   window.packAndDownload = async () => {
