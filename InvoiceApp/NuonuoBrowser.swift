@@ -21,7 +21,9 @@ final class NuonuoBrowser {
         guard !Thread.isMainThread else { return nil }
         // 命中缓存直接返回，不占渲染名额、不受限流影响
         if let cached = Self.cachedJSON(url) { return cached }
-        gate.wait()
+        // 闸门必须带超时：之前无期限等待，前面一条渲染卡住（源站不回调），
+        // 后面所有诺诺链接就永远排队，整批停在「还剩几条」不动、状态一直 running。
+        if gate.wait(timeout: .now() + 25) == .timedOut { return nil }
         defer { gate.signal() }
         // 双重检查：等门期间别的线程可能已经渲染好同一条
         if let cached = Self.cachedJSON(url) { return cached }
