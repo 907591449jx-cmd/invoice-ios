@@ -87,16 +87,51 @@ final class Issuer {
         var items: [Entry] = []
     }
 
+    /// 台账读写锁：把「读-改-写」整个过程串行化，
+    /// 避免并发撤销时互相覆盖（一个线程基于旧数据写回，把另一个的结果冲掉）
+    private static let ledgerLock = NSLock()
+
     private static func loadLedger() -> Ledger {
-        guard let d = try? Data(contentsOf: ledgerFile),
-              let l = try? JSONDecoder().decode(Ledger.self, from: d) else { return Ledger() }
-        return l
+        guard let d = try? Data(contentsOf: ledgerFile) else { return Ledger() }
+        if let l = try? JSONDecoder().decode(Ledger.self, from: d) { return l }
+        // 解析失败：多半是并发写入时读到半截文件。
+        // 先备份坏文件再返回空，绝不静默覆盖掉原数据。
+        let bak = ledgerFile.deletingPathExtension().appendingPathExtension("corrupt.json")
+        try? FileManager.default.removeItem(at: bak)
+        try? FileManager.default.moveItem(at: ledgerFile, to: bak)
+        return Ledger()
     }
 
+    /// 原子写：先写同目录临时文件，再原子替换。
+    /// 避免出现「文件被截断、内容半截」的中间态被其它线程读到。
     private static func saveLedger(_ l: Ledger) {
-        if let d = try? JSONEncoder().encode(l) {
-            try? d.write(to: ledgerFile)
+        guard let d = try? JSONEncoder().encode(l) else { return }
+        let dir = ledgerFile.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
+        let tmp = dir.appendingPathComponent("issuer_ledger.tmp")
+        do {
+            try d.write(to: tmp, options: .atomic)
+            if FileManager.default.fileExists(atPath: ledgerFile.path) {
+                _ = try FileManager.default.replaceItemAt(ledgerFile, withItemAt: tmp)
+            } else {
+                try FileManager.default.moveItem(at: tmp, to: ledgerFile)
+            }
+        } catch {
+            // 兜底：直接写（个别沙盒环境下 replaceItemAt 可能失败）
+            try? d.write(to: ledgerFile, options: .atomic)
+            try? FileManager.default.removeItem(at: tmp)
+        }
+    }
+
+    /// 带锁的「读-改-写」：签发/撤销/删除都走这里，保证并发安全
+    private static func mutateLedger(_ body: (inout Ledger) -> Void) {
+        ledgerLock.lock()
+        defer { ledgerLock.unlock() }
+        var l = loadLedger()
+        body(&l)
+        saveLedger(l)
     }
 
     static func ledgerDict() -> [String: Any] {
@@ -134,12 +169,13 @@ final class Issuer {
         let card = "DJT1." + b64url(raw) + "." + b64url(sig)
         let cid = License.cardID(ofPayload: raw)
 
-        var ledger = l
-        ledger.nextSeq = seq + 1
-        ledger.items.insert(Entry(seq: seq, dev: norm, note: note,
-                                  t: Double(Int(Date().timeIntervalSince1970)),
-                                  dur: max(0, days), id: cid, card: card), at: 0)
-        saveLedger(ledger)
+        // 写回台账用带锁的读-改-写，避免并发签发时序号重复、记录互相覆盖
+        mutateLedger { l in
+            l.nextSeq = seq + 1
+            l.items.insert(Entry(seq: seq, dev: norm, note: note,
+                                 t: Double(Int(Date().timeIntervalSince1970)),
+                                 dur: max(0, days), id: cid, card: card), at: 0)
+        }
         return (true, ["card": card, "id": cid, "seq": seq, "dur": max(0, days)])
     }
 
@@ -172,11 +208,26 @@ final class Issuer {
         switch r {
         case .success:
             markRevoked(id: id)
+            // 本机黑名单缓存立刻更新：不必等 1 小时节流、不必重启
+            License.markRevokedLocally(id, note: note)
             return (true, "已撤销，该设备下次打开 App 时授权失效")
         case .noPermission:
             // 写不了仓库内容 → 改建 Issue（License 端会扫 issue 生效）
-            return revokeViaIssue(id: id, note: note, token: t)
+            let r2 = revokeViaIssue(id: id, note: note, token: t)
+            if r2.0 { License.markRevokedLocally(id, note: note) }
+            return r2
         case .failed(let msg):
+            // 直写连续冲突（GitHub 写后读延迟一直撞上）→ 降级走 Issue 通道：
+            // Actions 用服务端 token 代写，不受本地缓存延迟影响。
+            // 这样撤销不会因为写冲突而彻底失败。
+            if msg.hasPrefix("写入冲突") || msg.hasPrefix("写入黑名单失败（连续") {
+                let r2 = revokeViaIssue(id: id, note: note, token: t)
+                if r2.0 {
+                    License.markRevokedLocally(id, note: note)
+                    return (true, "撤销请求已提交（仓库会自动写入黑名单，稍等片刻生效）")
+                }
+                return (false, "撤销未成功：\(msg)；改用备用通道也失败了：\(r2.1)")
+            }
             return (false, msg)
         }
     }
@@ -188,10 +239,43 @@ final class Issuer {
     }
 
     /// 通道 ①：直接写 license-revoke.json（即时生效）
+    ///
+    /// 整段「读 sha → 合并 → PUT」是一个乐观锁流程：
+    /// GitHub 写后读有一致性延迟，连续快速撤销时第二次 GET 可能拿到旧 sha，
+    /// PUT 就会 409 Conflict。所以这里把整个流程放进重试循环：
+    /// 409/429/5xx 时重新拉一遍最新内容和 sha、重新合并、再写。
+    /// 每轮都重新读文件，因此不会覆盖掉并发写入的撤销项。
     private static func revokeWriteFile(id: String, note: String, token: String) -> RevokeResult {
         let api = "https://api.github.com/repos/907591449jx-cmd/invoice-ios/contents/license-revoke.json"
         guard let url = URL(string: api) else { return .failed("URL 异常") }
 
+        var lastStatus = 0
+        for attempt in 0..<4 {
+            let r = revokeWriteFileOnce(id: id, note: note, token: token, url: url)
+            switch r {
+            case .success:
+                return .success
+            case .noPermission:
+                return .noPermission
+            case .failed(let msg):
+                // 只有这几类值得重试：写冲突、限流、源站错误、网络抖动
+                if msg.hasPrefix("写入冲突") || msg.hasPrefix("GitHub 限流")
+                    || msg.hasPrefix("源站错误") || msg.hasPrefix("网络异常") {
+                    lastStatus = 0
+                    // 退避：0.4s / 0.9s / 1.6s，给 GitHub 一致性同步的时间
+                    let backoff = 0.4 + 0.5 * Double(attempt) + 0.3 * Double(attempt * attempt)
+                    Thread.sleep(forTimeInterval: backoff)
+                    continue
+                }
+                return .failed(msg)
+            }
+        }
+        return .failed("写入黑名单失败（连续 \(max(1, lastStatus)) 次冲突，请稍后重试）")
+    }
+
+    /// 单次「读-改-写」。冲突等可重试情况以固定文案返回，便于外层判断。
+    private static func revokeWriteFileOnce(id: String, note: String, token: String,
+                                             url: URL) -> RevokeResult {
         // 1) 取当前内容 + sha
         var metaData: Data?
         var metaResp: URLResponse?
@@ -260,10 +344,16 @@ final class Issuer {
         case 401:
             return .failed("Token 无效，请重新配置")
         case 403:
-            // 可能是权限不足，也可能是限流；限流时读一下 message
             let msg = (try? JSONSerialization.jsonObject(with: respData ?? Data()) as? [String: Any])?["message"] as? String ?? ""
             if msg.contains("rate limit") { return .failed("GitHub 限流，请稍后重试") }
             return .noPermission
+        case 409:
+            // 写冲突：文件已被别人（或上一轮自己）改动 —— 重新读最新 sha 再来
+            return .failed("写入冲突（文件已变更，正在重试）")
+        case 429:
+            return .failed("GitHub 限流，请稍后重试")
+        case 500...599:
+            return .failed("源站错误（HTTP \(status)）")
         default:
             return .failed("写入黑名单失败（HTTP \(status)）")
         }
@@ -334,12 +424,13 @@ final class Issuer {
     }
 
     /// 回写本地台账：把对应 id 的记录标记为已撤销
+    /// 回写本地台账：把对应 id 的记录标记为已撤销（加锁，防并发覆盖）
     private static func markRevoked(id: String) {
-        var l = loadLedger()
-        for i in l.items.indices where l.items[i].id == id {
-            l.items[i].revoked = true
+        mutateLedger { l in
+            for i in l.items.indices where l.items[i].id == id {
+                l.items[i].revoked = true
+            }
         }
-        saveLedger(l)
     }
 
     // MARK: - 删除记录
@@ -347,11 +438,13 @@ final class Issuer {
     /// 从本地台账删除一条记录（只清本地台账，黑名单里的撤销记录保持不变）
     static func deleteRecord(id: String) -> (Bool, String) {
         guard !id.isEmpty else { return (false, "缺少记录 id") }
-        var l = loadLedger()
-        let before = l.items.count
-        l.items.removeAll { $0.id == id }
-        guard l.items.count != before else { return (false, "记录不存在") }
-        saveLedger(l)
+        var removed = false
+        mutateLedger { l in
+            let before = l.items.count
+            l.items.removeAll { $0.id == id }
+            removed = l.items.count != before
+        }
+        guard removed else { return (false, "记录不存在") }
         return (true, "记录已删除")
     }
 
