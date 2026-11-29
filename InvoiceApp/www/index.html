@@ -594,8 +594,11 @@ body.is-busy .btn-action::after{display:none}
 
   const extractUrls = text => {
     // 带协议 + 无协议（短信里常见 invoice.sinopec.com/xxxx），与后端 extractLinks 保持一致
-    const withSchema = /https?:\/\/[^\s"'<>]+/gi;
-    const bare = /((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,10}\/[^\s"'<>，。；）)]*)/gi;
+    // 两条正则必须与后端 extractLinks/parseItems 完全一致：
+    // 有协议的与裸域名都要排除中文标点，否则「…a.pdf，价格」会被整段当成 URL，
+    // 后端却截断到 .pdf —— 两侧 key 对不上，金额就查不到（复制出来全是 ¥0.00）。
+    const withSchema = /https?:\/\/[^\s"'<>，。；）),、]+/gi;
+    const bare = /((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,10}\/[^\s"'<>，。；）),、]*)/gi;
     const seen = new Set(), out = [];
     const trimTail = u => u.replace(/[.,;:!?、，。；：！？）】)\]]+$/, '').trim();
     const norm = u => {
