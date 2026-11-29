@@ -1006,7 +1006,7 @@ class InvoiceRouter {
                             recBox.set(i, built)
                             // 首轮失败已计入 live.fail，重试成功要冲正并累加成功/金额
                             if wasFailed {
-                                updateJob(jid) { j in
+                                self.updateJob(jid) { j in
                                     j.live["fail"] = max(0, (j.live["fail"] as? Int ?? 0) - 1)
                                     j.live["ok"] = (j.live["ok"] as? Int ?? 0) + 1
                                     j.live["amount"] = (j.live["amount"] as? Double ?? 0)
