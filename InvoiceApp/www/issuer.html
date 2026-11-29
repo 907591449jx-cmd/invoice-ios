@@ -409,13 +409,14 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
     btn.disabled = true;
     try {
       const j = await api('/api/issuer/revoke', { id: it.id, note: (it.note || '') + ' 设备' + it.dev });
-      if (j.ok) { toast(j.message || '已撤销', true); load(); }
+      if (j.ok) { toast(j.message || '撤销请求已提交', true); load(); }
       else {
         btn.disabled = false;
-        // 只有「真缺 Token / Token 无效」才弹配置框；网络问题弹配置框没用
+        // 缺 Token / Token 无效 / 权限不足 → 引导重配；网络问题配 Token 没用
         const err = j.error || '';
-        if (err.indexOf('尚未配置') >= 0 || err.indexOf('Token 无效') >= 0) {
-          return promptGitHubToken(it);
+        if (err.indexOf('尚未配置') >= 0 || err.indexOf('Token 无效') >= 0
+            || err.indexOf('权限不足') >= 0) {
+          return promptGitHubToken(it, err);
         }
         toast('撤销失败：' + err, false);
       }
@@ -437,10 +438,13 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
     } catch (e) { btn.disabled = false; toast('删除失败：' + e.message, false); }
   }
 
-  async function promptGitHubToken(it) {
+  async function promptGitHubToken(it, why) {
     const token = await dialog({
       title: '配置 GitHub Token',
-      desc: '撤销需要 GitHub Token（有 repo 权限的 PAT，只存本机安全区）。',
+      desc: (why ? why + '\n\n' : '')
+        + '撤销会以你的名义在仓库建一个 Issue，由仓库自动写入黑名单。'
+        + '所以只需要能建 Issue 的权限：classic PAT 勾 public_repo 即可'
+        + '（细粒度 token 给 Issues: Read and write 权限）。只存本机安全区，不上传。',
       input: true, placeholder: 'ghp_ 开头'
     });
     if (!token) { load(); return; }
