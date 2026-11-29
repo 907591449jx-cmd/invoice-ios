@@ -977,6 +977,9 @@ class InvoiceRouter {
                     "amount": built["amount"] as? Double ?? 0,
                     "skipped": built["skipped"] as? Bool ?? false,
                     "invoice_no": built["invoice_no"] as? String ?? "",
+                    "buyer": built["buyer"] as? String ?? "",
+                    "tax_id": built["tax_id"] as? String ?? "",
+                    "seller": built["seller"] as? String ?? "",
                     "files": (built["files"] as? [String]) ?? [],
                     "names": (built["_nameMap"] as? [String: String]) ?? [:]
                 ])
