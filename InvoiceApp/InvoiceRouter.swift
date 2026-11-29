@@ -1043,9 +1043,20 @@ class InvoiceRouter {
         var buyersOut = snap.buyers
         var taxOut = snap.taxIds
         for it in items {
-            if let v = snap.amounts[it.rid] { amountsOut[it.url] = v }
-            if let v = snap.buyers[it.rid] { buyersOut[it.url] = v }
-            if let v = snap.taxIds[it.rid] { taxOut[it.url] = v }
+            // 双 key：规范化 URL + 原始命中文本。前端用哪种形式查都能命中，
+            // 彻底避免「两侧 URL 差一个字符 -> 金额查不到」
+            if let v = snap.amounts[it.rid] {
+                amountsOut[it.url] = v
+                if it.raw != it.url { amountsOut[it.raw] = v }
+            }
+            if let v = snap.buyers[it.rid] {
+                buyersOut[it.url] = v
+                if it.raw != it.url { buyersOut[it.raw] = v }
+            }
+            if let v = snap.taxIds[it.rid] {
+                taxOut[it.url] = v
+                if it.raw != it.url { taxOut[it.raw] = v }
+            }
         }
         updateJob(jid) {
             $0.state = "done"
