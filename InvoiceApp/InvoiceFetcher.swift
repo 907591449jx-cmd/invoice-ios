@@ -492,21 +492,19 @@ class InvoiceFetcher {
     /// 复用它就不用把同一条跳转链再走一遍（更快，也更不容易被源站限流）
     private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
                                cookie: String = "") -> InvoiceRecord? {
+        // 浏览器优先：实测单张 0.4s、不会 403 累积，比 HTTP 快速通道
+        // （每条 4 个请求排队限速 ≈ 4s）快 10 倍且更稳。页面自己调接口，
+        // 拿到 JSON 里就带四种文件 URL，取数与下载一步完成。
+        if let json = NuonuoBrowser.shared.fetchJSON(url) {
+            return recordFromNuonuoJSON(json, metaOnly: metaOnly)
+        }
+        // 浏览器拿不到（链接失效/人机验证/网络异常）才退到 HTTP 通道
         if let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie, throttle: throttle) {
             let detail = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle)
             if let json = detail.json {
                 return recordFromNuonuoJSON(json, metaOnly: metaOnly)
             }
-            // 快速通道失败（多为 API 403 限流）→ 浏览器兜底。
-            // 页面自己调接口，带完整浏览器环境，不会被源站风控拦。
-            if let json = NuonuoBrowser.shared.fetchJSON(url) {
-                return recordFromNuonuoJSON(json, metaOnly: metaOnly)
-            }
             return failed(detail.reason ?? FetchError.business)
-        }
-        // 跳转链都拿不到标识时，浏览器仍可自己走完跳转链，再兜一次
-        if let json = NuonuoBrowser.shared.fetchJSON(url) {
-            return recordFromNuonuoJSON(json, metaOnly: metaOnly)
         }
         return failed(FetchError.business + "：跳转链取不到发票标识")
     }
