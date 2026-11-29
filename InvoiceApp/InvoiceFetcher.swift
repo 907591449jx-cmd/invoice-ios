@@ -13,6 +13,47 @@ struct InvoiceRecord {
     let meta: [String: Any]
     let files: [InvoiceFile]
     let source: String
+    /// 失败原因（成功时为 nil）。解析器返回 nil 表示失败，带上原因才能告诉用户到底哪一步出的问题。
+    let error: String?
+
+    init(meta: [String: Any], files: [InvoiceFile], source: String, error: String? = nil) {
+        self.meta = meta
+        self.files = files
+        self.source = source
+        self.error = error
+    }
+}
+
+/// 统一的失败原因文案。前端按这些文案分类展示，后端统计也靠它们区分「失败」与「跳过」。
+enum FetchError {
+    /// 链接本身格式不对（拼不出 URL）
+    static let invalidURL = "链接格式异常"
+    /// 网络超时
+    static let timeout = "网络超时"
+    /// 连不上（DNS/连接重置/离线）
+    static let network = "网络不可达"
+    /// 404：链接已失效，不重试
+    static let notFound = "链接已失效（404）"
+    /// 403：无权访问
+    static let forbidden = "无权访问（403）"
+    /// 5xx：源站错误
+    static let serverError = "源站错误（5xx）"
+    /// 源站限流
+    static let tooFrequent = "源站限流（操作频繁）"
+    /// 源站业务拒绝（发票不存在 / 已作废 / 参数错误 …），会带上源站原文
+    static let business = "源站拒绝"
+    /// 连上了但没拿到可用数据
+    static let emptyData = "未取到数据"
+    /// 该来源确实不提供这种格式（区别于下载失败）
+    static let formatUnsupported = "该来源不提供所选格式"
+    /// 落盘失败
+    static let saveFailed = "文件保存失败（下载中断或链接已失效）"
+    /// 用户取消
+    static let cancelled = "已取消"
+    /// 重复链接等，本批跳过
+    static let duplicate = "重复链接"
+    /// 未处理（既没成功也没失败原因）
+    static let unprocessed = "未处理"
 }
 
 /// 一条待处理记录：链接 + 它在输入里的序号。
@@ -20,7 +61,7 @@ struct InvoiceRecord {
 struct LinkItem {
     /// 稳定 id：同一批里唯一，前端用它把结果对回原始输入行
     let rid: String
-    /// 1 起，按用户在输入框里的出现顺序
+    /// 1 起，按用户在输入框里的出现顺序（含被跳过的条目）
     let idx: Int
     /// 规范化后的链接
     let url: String
@@ -28,6 +69,8 @@ struct LinkItem {
     let raw: String
     /// 链接类型：query（查询页，需跟随跳转）/ file（直链 PDF 等）
     let kind: String
+    /// 非 nil = 本条跳过，不发网络请求。值为跳过原因。
+    let skip: String?
 }
 
 class InvoiceFetcher {
@@ -90,7 +133,8 @@ class InvoiceFetcher {
     /// 一行多条时按行内序号依次排开，不会跨行错位。
     func parseItems(_ text: String) -> [LinkItem] {
         var out: [LinkItem] = []
-        var seen: Set<String> = []
+        // URL -> 首次出现的序号（用于提示「与第 N 条重复」）
+        var seen: [String: Int] = [:]
         // 带协议
         let withSchema = "https?://[^\\s<>\"'，。；）),、]+"
         // 无协议裸域名（负向后顾避免从域名中间开始匹配）
@@ -134,12 +178,18 @@ class InvoiceFetcher {
             // 行内按出现位置排序
             found.sort { $0.0 < $1.0 }
             for (_, u, rawText) in found {
-                // 同一链接重复出现只算一条（与原行为一致），但保留首次出现的序号
-                if seen.contains(u) { continue }
-                seen.insert(u)
+                // 重复链接不再静默丢弃：保留条目并标记跳过，
+                // 这样用户能看清「输入 N 条，实际处理 M 条，K 条重复跳过」
+                var skipReason: String? = nil
+                if let firstIdx = seen[u] {
+                    skipReason = "\(FetchError.duplicate)（与第 \(firstIdx) 条相同）"
+                } else {
+                    seen[u] = out.count + 1
+                }
                 // raw 存原始命中文本：金额查询用它做 key，前端用哪种形式都能命中
                 out.append(LinkItem(rid: "L\(out.count + 1)", idx: out.count + 1,
-                                    url: u, raw: rawText, kind: kindOf(url: u)))
+                                    url: u, raw: rawText, kind: kindOf(url: u),
+                                    skip: skipReason))
             }
         }
         return out
@@ -198,24 +248,82 @@ class InvoiceFetcher {
 
     // MARK: - HTTP
 
-    func downloadBytes(_ url: String, maxRetries: Int = 3) -> Data? {
-        guard let u = URL(string: url) else { return nil }
+    /// 构造一条失败记录（带上原因），供解析器统一返回
+    private func failed(_ reason: String, source: String = "unknown") -> InvoiceRecord {
+        var meta: [String: Any] = [
+            "invoice_no": NSNull(), "amount": NSNull(), "date": "",
+            "seller": "", "seller_tax_id": "", "buyer": "", "tax_id": ""
+        ]
+        meta["error"] = reason
+        return InvoiceRecord(meta: meta, files: [], source: source, error: reason)
+    }
+
+    /// 下载并说明失败原因：返回 (数据, 失败原因)。成功时原因为 nil。
+    ///
+    /// 与旧 downloadBytes 的区别：
+    ///  - 说清到底为什么失败（超时 / 404 / 403 / 5xx / 连不上），不再一律「取数失败」
+    ///  - 404、403 直接短路不重试（重试也不会变好，白白多花 3 个 RTT）
+    ///  - 超时后 cancel 掉 task，并补上退避（原来超时重试是零间隔连打）
+    func downloadDetailed(_ url: String, maxRetries: Int = 3) -> (Data?, String?) {
+        guard let u = URL(string: url) else { return (nil, FetchError.invalidURL) }
+        var lastReason = FetchError.network
         for attempt in 0..<maxRetries {
             var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
             req.httpMethod = "GET"
             let sem = DispatchSemaphore(value: 0)
             var got: Data?
             var resp: HTTPURLResponse?
-            session.dataTask(with: req) { d, r, _ in
-                got = d; resp = r as? HTTPURLResponse; sem.signal()
-            }.resume()
-            if sem.wait(timeout: .now() + 180) == .timedOut { continue }
+            var err: Error?
+            var task: URLSessionDataTask?
+            task = session.dataTask(with: req) { d, r, e in
+                got = d; resp = r as? HTTPURLResponse; err = e; sem.signal()
+            }
+            task?.resume()
+            if sem.wait(timeout: .now() + 180) == .timedOut {
+                // 超时：取消后台任务，别让它继续挂着占资源；并记录原因
+                task?.cancel()
+                lastReason = FetchError.timeout
+                if attempt < maxRetries - 1 { Thread.sleep(forTimeInterval: 0.4 * Double(attempt + 1)) }
+                continue
+            }
             if let r = resp, (200..<300).contains(r.statusCode), let d = got, !d.isEmpty {
-                return d
+                return (d, nil)
+            }
+            // 状态码分类
+            if let r = resp {
+                let code = r.statusCode
+                if code == 404 {
+                    // 链接已失效，重试无意义
+                    return (nil, FetchError.notFound)
+                }
+                if code == 403 || code == 401 {
+                    return (nil, FetchError.forbidden)
+                }
+                if code >= 500 {
+                    lastReason = FetchError.serverError
+                } else if code >= 400 {
+                    // 其它 4xx：一般也不会变好，不重试
+                    return (nil, "源站拒绝（HTTP \(code)）")
+                } else {
+                    lastReason = FetchError.emptyData
+                }
+            } else if let e = err as NSError? {
+                if e.code == NSURLErrorTimedOut {
+                    lastReason = FetchError.timeout
+                } else {
+                    lastReason = FetchError.network
+                }
+            } else {
+                lastReason = FetchError.emptyData
             }
             if attempt < maxRetries - 1 { Thread.sleep(forTimeInterval: 0.4 * Double(attempt + 1)) }
         }
-        return nil
+        return (nil, lastReason)
+    }
+
+    /// 只取数据（兼容旧调用点）
+    func downloadBytes(_ url: String, maxRetries: Int = 3) -> Data? {
+        return downloadDetailed(url, maxRetries: maxRetries).0
     }
 
     private func postForm(_ url: String, body: [String: String], headers: [String: String]? = nil) -> Data? {
@@ -331,13 +439,14 @@ class InvoiceFetcher {
 
     // MARK: - 统一取数
 
-    func resolve(url: String, metaOnly: Bool = false, throttle: NuonuoThrottle? = nil, progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
+    func resolve(url: String, metaOnly: Bool = false, throttle: NuonuoThrottle? = nil,
+                 wanted: Set<String> = [], progress: ((Int, Int) -> Void)? = nil) -> InvoiceRecord? {
         let kind = classify(url)
         switch kind {
         case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly, throttle: throttle)
         case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
         case "sinopec": return resolveSinopec(url: url, metaOnly: metaOnly)
-        case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
+        case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly, wanted: wanted)
         default:
             // 陌生链接：path 末尾不是文件扩展名 → 多半是查询页（cha.php?oid=…）。
             // 手机端直接跟随它的 302 拿真 PDF 地址，不再「先探测再回传」，
@@ -345,27 +454,32 @@ class InvoiceFetcher {
             if kindOf(url: url) == "query" {
                 if let (srcURL, cookie) = followToSource(url), srcURL != url {
                     // 跳到已知来源后交给对应解析器；诺诺链复用探测到的 cookie，
-                    // 不用把同一条链再跳一遍（快）
+                    // 不用把同一条链再跳一遍（快）。
+                    // 注意：这里不再回落到 resolveDirect —— 已知来源解析失败就如实报失败，
+                    // 再用直链逻辑重试一遍只是多发请求，还会把真实原因搅浑。
                     if classify(srcURL) == "nuonuo" {
-                        if let rec = resolveNuonuo(url: srcURL, metaOnly: metaOnly, throttle: throttle,
-                                                   cookie: cookie) { return rec }
+                        return resolveNuonuo(url: srcURL, metaOnly: metaOnly, throttle: throttle,
+                                             cookie: cookie)
+                            ?? failed("跳转链取不到发票标识", source: "nuonuo")
                     }
-                    if let rec = resolveKnown(url: srcURL, metaOnly: metaOnly, throttle: throttle) { return rec }
+                    return resolveKnown(url: srcURL, metaOnly: metaOnly, throttle: throttle, wanted: wanted)
+                        ?? failed("来源解析失败", source: classify(srcURL))
                 }
             }
-            return resolveDirect(url: url, metaOnly: metaOnly)
+            return resolveDirect(url: url, metaOnly: metaOnly, wanted: wanted)
         }
     }
 
     /// 按已知真实地址走对应解析器（不再二次探测）
-    private func resolveKnown(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil) -> InvoiceRecord? {
+    private func resolveKnown(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
+                              wanted: Set<String> = []) -> InvoiceRecord? {
         let ft = classify(url)
         switch ft {
         case "nuonuo": return resolveNuonuo(url: url, metaOnly: metaOnly, throttle: throttle)
         case "kunlun": return resolveKunlun(url: url, metaOnly: metaOnly)
         case "sinopec": return resolveSinopec(url: url, metaOnly: metaOnly)
-        case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly)
-        default: return resolveDirect(url: url, metaOnly: metaOnly)
+        case "sinopec_file", "jss_file": return resolveSinopecFile(url: url, metaOnly: metaOnly, wanted: wanted)
+        default: return resolveDirect(url: url, metaOnly: metaOnly, wanted: wanted)
         }
     }
 
@@ -375,10 +489,17 @@ class InvoiceFetcher {
     /// 复用它就不用把同一条跳转链再走一遍（更快，也更不容易被源站限流）
     private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
                                cookie: String = "") -> InvoiceRecord? {
-        guard let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie) else { return nil }
-        guard let json = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle) else { return nil }
+        guard let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie) else {
+            return failed(FetchError.business + "：跳转链取不到发票标识")
+        }
+        let detail = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle)
+        guard let json = detail.json else {
+            return failed(detail.reason ?? FetchError.business)
+        }
         guard let data = json["data"] as? [String: Any],
-              let iv = data["invoiceSimpleVo"] as? [String: Any] else { return nil }
+              let iv = data["invoiceSimpleVo"] as? [String: Any] else {
+            return failed("返回数据格式异常")
+        }
 
         var meta: [String: Any] = [
             "invoice_no": iv["fphm"] ?? iv["id"] ?? NSNull(),
@@ -435,7 +556,7 @@ class InvoiceFetcher {
         return nil
     }
 
-    private func nuonuoDetail(invId: String, taxNo: String, throttle: NuonuoThrottle? = nil) -> [String: Any]? {
+    private func nuonuoDetail(invId: String, taxNo: String, throttle: NuonuoThrottle? = nil) -> (json: [String: Any]?, reason: String?) {
         let pl = "\(taxNo)%21%21%21\(invId)%21false"
         let body: [String: String] = [
             "paramList": pl,
@@ -445,28 +566,35 @@ class InvoiceFetcher {
             "shortLinkSource": "1"
         ]
         let referer = "https://nnfp.jss.com.cn/scan-invoice/printQrcode?paramList=\(pl.replacingOccurrences(of: "%21", with: "%2521"))"
+        var lastReason: String? = nil
         for attempt in 0..<3 {
             throttle?.waitSlot()
             guard let d = postForm(nnAPI, body: body, headers: ["Referer": referer]),
                   let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
+                lastReason = FetchError.network
                 Thread.sleep(forTimeInterval: 0.35 + Double(attempt) * 0.35)
                 continue
             }
             if let status = j["status"] as? String {
                 if status == "0000" {
                     throttle?.noteOK()
-                    return j
+                    return (j, nil)
                 }
                 let msg = j["message"] as? String ?? ""
                 if msg.contains("频繁") || msg.contains("稍后") {
                     throttle?.noteLimit()
                     Thread.sleep(forTimeInterval: 0.3 + Double(attempt) * 0.5)
+                    lastReason = FetchError.tooFrequent
                     continue
                 }
+                // 业务错误（发票不存在 / 已作废 / 参数错误 …）：原文透出，别吞掉
+                lastReason = msg.isEmpty ? "\(FetchError.business)（\(status)）" : "\(FetchError.business)：\(msg)"
+                return (nil, lastReason)
             }
-            return nil
+            lastReason = FetchError.emptyData
+            return (nil, lastReason)
         }
-        return nil
+        return (nil, lastReason ?? FetchError.business)
     }
 
     /// 用解析结果补全 meta：只在原值为空 / NSNull 时填充，不覆盖接口给的准确值
@@ -484,15 +612,18 @@ class InvoiceFetcher {
     // MARK: - 昆仑
 
     private func resolveKunlun(url: String, metaOnly: Bool) -> InvoiceRecord? {
-        guard let u = URL(string: url) else { return nil }
+        guard let u = URL(string: url) else { return failed(FetchError.invalidURL, source: "kunlun") }
         let fname = (u.path as NSString).lastPathComponent
         var zipURL = "https://i.kunlunjyk.com/zip/\(fname)"
-        var data = downloadBytes(zipURL)
-        if data == nil {
+        var dl = downloadDetailed(zipURL)
+        if dl.0 == nil {
+            // 换个 URL 加时间戳绕开 CDN 缓存
             zipURL += "?t=\(Int(Date().timeIntervalSince1970))"
-            data = downloadBytes(zipURL)
+            dl = downloadDetailed(zipURL)
         }
-        guard let zdata = data else { return nil }
+        guard let zdata = dl.0 else {
+            return failed(dl.1 ?? FetchError.notFound, source: "kunlun")
+        }
 
         var meta: [String: Any] = [
             "invoice_no": NSNull(), "amount": NSNull(), "date": "",
@@ -500,7 +631,11 @@ class InvoiceFetcher {
         ]
         if let m = regexFirst(fname, pattern: "[0-9]{18,}") { meta["invoice_no"] = m }
         var files: [InvoiceFile] = []
-        if let entries = unzip(zdata) {
+        guard let entries = unzip(zdata) else {
+            // ZIP 下载到了但解不开：明确报「压缩包损坏」，别让上层误判成「来源不提供格式」
+            return failed("压缩包已下载但无法解析（文件可能已损坏）", source: "kunlun")
+        }
+        do {
             for (name, content) in entries {
                 let ext = (name as NSString).pathExtension.lowercased()
                 if ["pdf", "ofd", "xml"].contains(ext) {
@@ -521,6 +656,9 @@ class InvoiceFetcher {
                 }
             }
         }
+        if files.isEmpty {
+            return failed("压缩包内没有发票文件", source: "kunlun")
+        }
         return InvoiceRecord(meta: meta, files: files, source: "kunlun")
     }
 
@@ -530,11 +668,17 @@ class InvoiceFetcher {
     private func resolveSinopec(url: String, metaOnly: Bool) -> InvoiceRecord? {
         let code = url.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .components(separatedBy: "/").last ?? ""
-        guard !code.isEmpty else { return nil }
+        guard !code.isEmpty else { return failed(FetchError.invalidURL, source: "sinopec") }
         let api = "https://invoice.sinopec.com/api/invoice-digital-download-cos/delivery/getInvoiceDetail?invoiceNo=\(code)"
-        guard let d = downloadBytes(api),
+        let dl = downloadDetailed(api)
+        guard let d = dl.0,
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-              let data = j["data"] as? [String: Any] else { return nil }
+              let data = j["data"] as? [String: Any] else {
+            // 区分「下载不到」与「接口明确报错」
+            if dl.1 != nil { return failed(dl.1!, source: "sinopec") }
+            let msg = (j?["message"] as? String) ?? (j?["msg"] as? String) ?? ""
+            return failed(msg.isEmpty ? FetchError.emptyData : "\(FetchError.business)：\(msg)", source: "sinopec")
+        }
 
         var meta: [String: Any] = [
             "invoice_no": data["invoiceNo"] ?? NSNull(),
@@ -570,7 +714,7 @@ class InvoiceFetcher {
         return String(format: "%@-%02d-%02d", y, Int(m) ?? 0, Int(d) ?? 0)
     }
 
-    private func resolveSinopecFile(url: String, metaOnly: Bool) -> InvoiceRecord? {
+    private func resolveSinopecFile(url: String, metaOnly: Bool, wanted: Set<String> = []) -> InvoiceRecord? {
         guard let u = URL(string: url) else { return nil }
         var meta: [String: Any] = [
             "invoice_no": NSNull(), "amount": NSNull(), "date": "",
@@ -594,22 +738,34 @@ class InvoiceFetcher {
         if let m = regexFirst(seg, pattern: "[0-9]{15,}") { meta["invoice_no"] = m }
 
         var files: [InvoiceFile] = []
-        // 三种格式并发下载：一张票 3 个请求从串行 ~3s 降到并发 ~1s
+        // 三种格式真正并发下载：一张票 3 个请求一起发，从串行 ~3s 降到 ~1s。
+        // （原来这里有个 value:1 的信号量，把并发硬生生压成了串行）
         let box = DataBox()
         let dlGrp = DispatchGroup()
-        let dlSem = DispatchSemaphore(value: 1)
+        // 收集每个格式的失败原因，最终选最具体的那个报给用户
+        let reasonBox = ReasonBox()
         // 合计只要元数据：XML 有金额/购买方，PDF 作文本兜底；OFD 对取数无用，跳过
-        let targets: [(String, String)] = metaOnly
+        var targets: [(String, String)] = metaOnly
             ? [("xml", base + ".xml" + querySuffix), ("pdf", base + ".pdf" + querySuffix)]
             : [("xml", base + ".xml" + querySuffix), ("pdf", base + ".pdf" + querySuffix), ("ofd", base + ".ofd" + querySuffix)]
+        // 只下用户勾选的格式（XML 始终保留：它负责取金额/购买方）
+        // 没勾 PDF 但需要转图时，PDF 仍要下（它是转换源）
+        if !wanted.isEmpty {
+            let needPdfForJPG = wanted.contains("jpg")
+            targets = targets.filter { fmt, _ in
+                wanted.contains(fmt) || fmt == "xml" || (fmt == "pdf" && needPdfForJPG)
+            }
+        }
         for (fmt, u) in targets {
-            dlSem.wait(); dlGrp.enter()
+            dlGrp.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                defer { dlSem.signal(); dlGrp.leave() }
-                if let d = self.downloadBytes(u) { box.put(fmt, d) }
+                defer { dlGrp.leave() }
+                let r = self.downloadDetailed(u)
+                if let d = r.0 { box.put(fmt, d) } else if let why = r.1 { reasonBox.put(fmt, why) }
             }
         }
         dlGrp.wait()
+        let dlReason = reasonBox.best()
         let xmlData = box.get("xml")
         let pdfData = box.get("pdf")
         let ofdData = box.get("ofd")
@@ -635,7 +791,13 @@ class InvoiceFetcher {
             if let d = pdfData { files.append(InvoiceFile(fmt: "pdf", url: base + ".pdf" + querySuffix, data: d)) }
             if let d = ofdData { files.append(InvoiceFile(fmt: "ofd", url: base + ".ofd" + querySuffix, data: d)) }
         }
-        return InvoiceRecord(meta: meta, files: files, source: source == "jss_file" ? "jss" : "sinopec")
+        let srcName = source == "jss_file" ? "jss" : "sinopec"
+        // 一个格式都没拿到：明确报「全部格式下载失败」，并带上最具体的失败原因，
+        // 否则上层会误判成「该来源不提供所选格式」，用户看不出真实问题
+        if files.isEmpty {
+            return failed(dlReason ?? "全部格式下载失败", source: srcName)
+        }
+        return InvoiceRecord(meta: meta, files: files, source: srcName)
     }
 
     /// 从发票 PDF 文本层兜底取字段（对应 Python 的 parse_invoice_pdf）
@@ -689,8 +851,8 @@ class InvoiceFetcher {
         }
     }
 
-    private func resolveDirect(url: String, metaOnly: Bool) -> InvoiceRecord? {
-        guard let u = URL(string: url) else { return nil }
+    private func resolveDirect(url: String, metaOnly: Bool, wanted: Set<String> = []) -> InvoiceRecord? {
+        guard let u = URL(string: url) else { return failed(FetchError.invalidURL, source: "direct") }
         let ext = (u.path as NSString).pathExtension.lowercased()
         if ext == "zip" {
             return resolveKunlun(url: url, metaOnly: metaOnly)
@@ -701,6 +863,7 @@ class InvoiceFetcher {
         ]
         var files: [InvoiceFile] = []
         var info: [String: Any]?
+        var directReason: String?
 
         if ["pdf", "ofd", "xml", "jpg", "jpeg", "png"].contains(ext) {
             let comps = URLComponents(string: url)
@@ -712,24 +875,58 @@ class InvoiceFetcher {
 
             if ext == "xml" {
                 // XML 直链：下载即解析，字节复用给落盘，不再二次请求
-                if let d = downloadBytes(url) {
+                let dl = downloadDetailed(url)
+                if let d = dl.0 {
                     if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: url, data: d)) }
                     if let text = String(data: d, encoding: .utf8) { info = parseXML(text) }
+                } else {
+                    directReason = dl.1
                 }
             } else if ext == "pdf" {
-                // 同一基名常并存 pdf/ofd/xml（OSS、JSS 都是这种布局），XML 字段最权威
+                // 同一基名常并存 pdf/ofd/xml（OSS、JSS 都是这种布局），XML 字段最权威。
+                // 三路并发探测：原来串行 4 个 RTT，现在 1 轮搞定。
                 let xmlURL = base + "xml" + querySuffix
-                if headExists(xmlURL), let xd = downloadBytes(xmlURL), let text = String(data: xd, encoding: .utf8) {
-                    mergeMeta(&meta, parseXML(text))
+                let ofdURL = base + "ofd" + querySuffix
+                let probeGrp = DispatchGroup()
+                var xmlData: Data?
+                var ofdExists = false
+                var pdfData: Data?
+                var pdfWhy: String?
+                var xmlWhy: String?
+
+                probeGrp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { probeGrp.leave() }
+                    // XML 必须真的下下来（要解析字段），HEAD 探测省不掉这一次
+                    let r = self.downloadDetailed(xmlURL)
+                    if let d = r.0 { xmlData = d } else { xmlWhy = r.1 }
+                }
+                probeGrp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { probeGrp.leave() }
+                    ofdExists = self.headExists(ofdURL)
+                }
+                probeGrp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { probeGrp.leave() }
+                    let r = self.downloadDetailed(url)
+                    if let d = r.0 { pdfData = d } else { pdfWhy = r.1 }
+                }
+                probeGrp.wait()
+
+                if let xd = xmlData {
+                    if let text = String(data: xd, encoding: .utf8) {
+                        mergeMeta(&meta, parseXML(text))
+                    }
                     if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: xmlURL, data: xd)) }
                 }
-                let ofdURL = base + "ofd" + querySuffix
-                if headExists(ofdURL), !metaOnly { files.append(InvoiceFile(fmt: "ofd", url: ofdURL, data: nil)) }
+                if ofdExists, !metaOnly { files.append(InvoiceFile(fmt: "ofd", url: ofdURL, data: nil)) }
                 // PDF 本体：解析文本层兜底（扫描件无文本层时字段留空）
-                if let d = downloadBytes(url) {
+                if let d = pdfData {
                     if !metaOnly { files.append(InvoiceFile(fmt: "pdf", url: url, data: d)) }
                     mergeMeta(&meta, parseInvoicePDF(d))
                 }
+                directReason = pdfWhy ?? xmlWhy
             } else if !metaOnly {
                 files.append(InvoiceFile(fmt: ext, url: url, data: nil))
             }
@@ -741,11 +938,31 @@ class InvoiceFetcher {
         if meta["invoice_no"] is NSNull, let m = regexFirst(u.path, pattern: "[0-9]{18,}") {
             meta["invoice_no"] = m
         }
+        // 一个文件都没拿到：给出明确原因（下载失败 / 链接不是发票文件），
+        // 而不是让上层误判成「该来源不提供所选格式」
+        if files.isEmpty {
+            if let why = directReason { return failed(why, source: "direct") }
+            if ext.isEmpty { return failed("链接不是发票文件（无扩展名且不是已知来源）", source: "direct") }
+            return failed(FetchError.formatUnsupported, source: "direct")
+        }
         return InvoiceRecord(meta: meta, files: files, source: "direct")
     }
 
     /// HEAD 探测文件是否存在（OSS 同基名找 ofd/xml 用）
+    /// HEAD 探测：带缓存。同一批里同基名的 URL 会重复探测，缓存后省掉多余的 RTT。
+    private var headCache: [String: Bool] = [:]
+    private let headLock = NSLock()
+
     private func headExists(_ url: String) -> Bool {
+        headLock.lock()
+        if let hit = headCache[url] { headLock.unlock(); return hit }
+        headLock.unlock()
+        let r = headExistsUncached(url)
+        headLock.lock(); headCache[url] = r; headLock.unlock()
+        return r
+    }
+
+    private func headExistsUncached(_ url: String) -> Bool {
         guard let u = URL(string: url) else { return false }
         var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.httpMethod = "HEAD"
@@ -896,11 +1113,13 @@ class InvoiceFetcher {
                      manifest: &manifest)
         }
         // 落盘校验：本该有文件却一个都没写出来 → 判失败，别让统计虚高
+        // 跳过的条目（重复/格式异常）本来就没文件，不算失败
         for i in 0..<manifest.count {
             guard (manifest[i]["error"] as? String ?? "").isEmpty else { continue }
+            if (manifest[i]["skipped"] as? Bool) == true { continue }
             let saved = manifest[i]["files"] as? [String] ?? []
             if saved.isEmpty {
-                manifest[i]["error"] = "文件保存失败（下载中断或链接已失效）"
+                manifest[i]["error"] = FetchError.saveFailed
             }
         }
         // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
@@ -1256,6 +1475,26 @@ class NuonuoThrottle {
 }
 
 /// 并发下载结果的线程安全容器（避免逃逸闭包捕获可变局部变量）
+/// 并发下载时的失败原因收集器：每种格式各记一个原因，最后挑最具体的报给用户
+final class ReasonBox {
+    private var reasons: [String: String] = [:]
+    private let lock = NSLock()
+    func put(_ key: String, _ reason: String) {
+        lock.lock(); reasons[key] = reason; lock.unlock()
+    }
+    /// 挑一个最具体的失败原因：明确的 HTTP/业务原因优先于笼统的网络原因
+    func best() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        if reasons.isEmpty { return nil }
+        let order = [FetchError.notFound, FetchError.forbidden, FetchError.business,
+                     FetchError.tooFrequent, FetchError.serverError, FetchError.timeout]
+        for o in order {
+            for (_, r) in reasons where r.hasPrefix(o) { return r }
+        }
+        return reasons.values.first
+    }
+}
+
 final class DataBox {
     private var store: [String: Data] = [:]
     private let lock = NSLock()
