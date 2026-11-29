@@ -326,8 +326,8 @@ final class Issuer {
         case 422:
             return (false, "GitHub 拒绝了该请求（Issue 标题重复或内容不合法）")
         case 0:
-            let e = respErr as NSError?
-            return (false, "网络不可达：\(e.localizedDescription)")
+            let e = (respErr as NSError?)?.localizedDescription ?? "连接被中断"
+            return (false, "网络不可达：\(e)")
         default:
             return (false, "提交撤销请求失败（HTTP \(status)）")
         }
