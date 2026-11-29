@@ -203,7 +203,7 @@ textarea{min-height:168px;padding:14px 15px;border-radius:18px}
 /* 复制：蓝色玻璃，语义明确 */
 .btn-copy{
   display:inline-flex;align-items:center;justify-content:center;gap:4px;
-  height:26px;width:100px;padding:0 10px;font-variant-numeric:tabular-nums;border-radius:var(--r-pill);
+  height:44px;min-width:76px;padding:0 6px;font-variant-numeric:tabular-nums;border-radius:var(--r-pill);
   background:rgba(176,226,255,.55);color:var(--accent-ink);border:1px solid var(--accent-line);
   -webkit-backdrop-filter:var(--blur-b);backdrop-filter:var(--blur-b);
   font-size:13px;font-weight:600;white-space:nowrap;
@@ -1577,6 +1577,33 @@ body.is-busy .btn-action::after{display:none}
     return res;
   };
 
+  // 每条处理完立即输出：链接 + 格式 + 金额，并同步实时统计。
+  // 返回 {ok, fail, amt} 增量，供调用方累加。
+  const emitOne = (u, got, i, total) => {
+    const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
+    const res = got.res;
+    if (got.err) {
+      log('  ❌ [' + (i+1) + '/' + total + '] ' + got.err.message
+        + (u ? '\n      ' + u : ''), 'err');
+      amountCache[u] = 0;
+      return { ok:0, fail:1, amt:0 };
+    }
+    dlFiles.push(res);
+    log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
+    const fmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
+    if (fmts.length) log('    格式：' + fmts.join('、'), 'info');
+    const a = res.amount;
+    let add = 0;
+    if (a != null) { add = a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
+    else amountCache[u] = 0;
+    const key = res.buyer || '未识别购买方';
+    if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
+    const bs = buyerStats.get(key); bs.count++; bs.amount += add;
+    if (res.taxId) bs.taxIds.add(res.taxId);
+    addTitlePair(key, res.taxId, a);
+    return { ok:1, fail:0, amt:add };
+  };
+
   window.frontendNuonuoDownload = async (urls) => {
     setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
     log('开始处理 ' + urls.length + ' 张发票（诺诺 · 浏览器取数 + 前端下载）…', 'info'); startTimer();
@@ -1590,38 +1617,30 @@ body.is-busy .btn-action::after{display:none}
       if (!isRunning) { fetched[i] = { err:new Error('已取消') }; continue; }
       try { fetched[i] = { res: await fetchNuonuoFiles(u) }; }
       catch (e) { fetched[i] = { err:e }; }
+      // 立即输出这条 + 更新统计（不等全部跑完）
+      const d = emitOne(u, fetched[i], i, urls.length);
+      ok += d.ok; fail += d.fail; amt += d.amt;
+      updateStat({total, ok, fail, amount:amt});
       done++;
     }
     // 3s 节奏下少数条目会撞上「请求频繁」：延迟 6s 后补一次。
     // 延迟补（而非立刻重试）让限流窗口过去，既补回成功率又不拖慢绝大多数票。
     const failedIdx = urls.map((_, i) => i).filter(i => fetched[i] && fetched[i].err);
     if (failedIdx.length) {
-      await sleep(6000);
+      await sleep(8000);
       for (const i of failedIdx) {
         if (!isRunning) break;
-        try { fetched[i] = { res: await fetchNuonuoFiles(urls[i]) }; } catch (e) { /* 保留原错误 */ }
+        try {
+          const res = await fetchNuonuoFiles(urls[i]);
+          fetched[i] = { res };
+          // 之前已按失败输出并计入 fail，这里冲正并补记成功/金额
+          fail--; ok++;
+          const d = emitOne(urls[i], fetched[i], i, urls.length);
+          amt += d.amt;
+          log('  ✓ 补渲染成功 ' + urls[i], 'ok');
+          updateStat({total, ok, fail, amount:amt});
+        } catch (e) { /* 保留原错误 */ }
       }
-    }
-    for (let i=0; i<urls.length; i++) {
-      if (!isRunning) break;
-      const u = urls[i], got = fetched[i];
-      if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] ' + got.err.message, 'err');
-                     amountCache[u] = 0; updateStat({total,ok,fail,amount:amt}); continue; }
-      const res = got.res;
-      dlFiles.push(res); ok++;
-      log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
-      const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
-      const gotFmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
-      if (gotFmts.length) log('    格式：' + gotFmts.join('、'), 'info');
-      const a = res.amount;
-      if (a != null) { amt += a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
-      else amountCache[u] = 0;
-      const key = res.buyer || '未识别购买方';
-      if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
-      const bs = buyerStats.get(key); bs.count++; bs.amount += a || 0;
-      if (res.taxId) bs.taxIds.add(res.taxId);
-      addTitlePair(key, res.taxId, a);
-      updateStat({total, ok, fail, amount:amt});
     }
     renderBuyerSummary(); reportBuyerInfo();  // 不等待：抬头库对比是异步的，不能卡住收尾
     totalAmt = amt;
@@ -1725,37 +1744,16 @@ body.is-busy .btn-action::after{display:none}
     const total = urls.length;
     let ok = 0, fail = 0, amt = 0, fetchedCount = 0;
     updateStat({total, ok:0, fail:0, amount:0});
-    const fetched = await poolMap(urls, 5, async (u) => {
-      if (!isRunning) return { err:new Error('已取消') };
-      try { const res = await fetchJssInvoice(u); fetchedCount++;
-        return { res };
-      } catch(e) { fetchedCount++; return { err:e }; }
-    });
-    for (let i=0; i<urls.length; i++) {
-      if (!isRunning) break;
-      const u = urls[i], got = fetched[i] || { err:new Error('已取消') };
-      if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] ' + got.err.message, 'err');
-                     amountCache[u] = 0; updateStat({total,ok,fail,amount:amt}); continue; }
-      const res = got.res;
-      const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
-      if (!['pdf','xml','ofd','jpg'].some(k => want[k] && res.files[k])) {
-        fail++; log('  ❌ [' + (i+1) + '/' + total + '] 所选格式该来源未提供', 'err');
-        amountCache[u] = 0; updateStat({total,ok,fail,amount:amt}); continue;
-      }
-      dlFiles.push(res); ok++;
-      log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
-      const gotFmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
-      if (gotFmts.length) log('    格式：' + gotFmts.join('、'), 'info');
-      const a = res.amount;
-      if (a != null) { amt += a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
-      else amountCache[u] = 0;
-      const key = res.buyer || '未识别购买方';
-      if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
-      const bs = buyerStats.get(key); bs.count++; bs.amount += a || 0;
-      if (res.taxId) bs.taxIds.add(res.taxId);
-      addTitlePair(key, res.taxId, a);
+    await poolMap(urls, 5, async (u) => {
+      if (!isRunning) return;
+      let got;
+      try { got = { res: await fetchJssInvoice(u) }; }
+      catch(e) { got = { err:e }; }
+      // 每条完成立即输出 + 更新统计
+      const d = emitOne(u, got, urls.indexOf(u), urls.length);
+      ok += d.ok; fail += d.fail; amt += d.amt;
       updateStat({total, ok, fail, amount:amt});
-    }
+    });
     renderBuyerSummary();
     await reportBuyerInfo();
     totalAmt = amt;   // 打包文件名与明细表用：金额必须在这里设置，否则导出显示 0.00
