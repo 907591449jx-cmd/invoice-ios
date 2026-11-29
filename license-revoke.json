@@ -1,10 +1,15 @@
 {
-  "v": 1,
-  "revoked": [
+  "revoked" : [
     {
-      "id": "aabbccdd44556677",
-      "t": 1795924918,
-      "note": "\\u64a4\\u9500\\u94fe\\u8def\\u81ea\\u6d4b"
+      "t" : 1795924918,
+      "id" : "aabbccdd44556677",
+      "note" : "\\u64a4\\u9500\\u94fe\\u8def\\u81ea\\u6d4b"
+    },
+    {
+      "note" : " 设备5CD74CCA1692AE06",
+      "t" : 1795925139,
+      "id" : "33fc38da598cf763"
     }
-  ]
+  ],
+  "v" : 1
 }
