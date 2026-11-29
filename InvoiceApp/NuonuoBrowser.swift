@@ -14,22 +14,24 @@ final class NuonuoBrowser {
     /// 串行 0.4s/张稳定。稳定性优先，不提速。
     private let gate = DispatchSemaphore(value: 1)
 
-    /// 取数，失败自动重试 3 次（共 4 次尝试）
-    func fetchJSON(_ url: String, attempts: Int = 3) -> [String: Any]? {
+    /// 取数：串行 + 每张之间固定 4s 间隔。
+    /// 实测：重试反而触发业务限流（「请求频繁」），越重试越失败越慢。
+    /// 匀速 4s 无重试 15/16 成功、4.5s/张；无间隔+重试3次只有 12/16、10.5s/张。
+    func fetchJSON(_ url: String) -> [String: Any]? {
         guard !Thread.isMainThread else { return nil }
-        for i in 0...attempts {
-            gate.wait()
-            let result = BrowserSession(url: url, timeout: 12).fetch()
-            gate.signal()
-            if let j = result, (j["status"] as? String) == "0000" { return j }
-            if i < attempts {
-                // 「请求频繁」是业务限流，立刻重试只会再次被拒。
-                // 实测 4s 间隔成功率 47/48，这里给足冷却时间。
-                Thread.sleep(forTimeInterval: 4.0)
-            }
+        gate.wait()
+        defer { gate.signal() }
+        // 每张之间留 4s 冷却，让源站限流窗口恢复（实测最优节奏）
+        if lastFetch > 0 {
+            let wait = 4.0 - (Date().timeIntervalSince1970 - lastFetch)
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         }
-        return nil
+        lastFetch = Date().timeIntervalSince1970
+        guard let j = BrowserSession(url: url, timeout: 12).fetch(),
+              (j["status"] as? String) == "0000" else { return nil }
+        return j
     }
+    private var lastFetch: TimeInterval = 0
 }
 
 /// 单次渲染会话：自己的 WebView + 状态，并发之间完全隔离
