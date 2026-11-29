@@ -30,7 +30,7 @@ final class NuonuoBrowser {
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         }
         lastFetch = Date().timeIntervalSince1970
-        guard let j = BrowserSession(url: url, timeout: 12).fetch(),
+        guard let j = BrowserSession.shared.fetch(url, timeout: 12),
               (j["status"] as? String) == "0000" else { return nil }
         Self.saveCache(url, json: j)
         return j
@@ -72,17 +72,18 @@ final class NuonuoBrowser {
     }
 }
 
-/// 单次渲染会话：自己的 WebView + 状态，并发之间完全隔离
+/// 复用的渲染会话：一个 WKWebView 连续 navigate，省去每条新建的 ~0.5s 开销。
+/// 由 NuonuoBrowser.gate 保证串行调用，状态在每次 fetch 前重置，不会串味。
 private final class BrowserSession: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-    private let url: String
-    private let timeout: TimeInterval
+    static let shared = BrowserSession()
+
     private let stateLock = NSLock()
     private var webView: WKWebView?
     private var waitSem: DispatchSemaphore?
     private var captured: [String: Any]?
     private var signaled = false
 
-    /// 页面加载前注入，hook XHR 与 fetch，捕获接口响应体
+    /// 页面加载前注入，hook XHR 与 fetch，捕获接口响应体（只注入一次）
     private static let hookJS = """
     (function(){
       function post(t){ try{ window.webkit.messageHandlers.nnCapture.postMessage(t); }catch(e){} }
@@ -110,40 +111,39 @@ private final class BrowserSession: NSObject, WKNavigationDelegate, WKScriptMess
     })();
     """
 
-    init(url: String, timeout: TimeInterval) {
-        self.url = url
-        self.timeout = timeout
-    }
+    private override init() { super.init() }
 
-    /// 同步取数：后台线程调用，主线程建 WebView，等待接口响应
-    func fetch() -> [String: Any]? {
+    /// 同步取数（后台线程调用）：复用同一个 WebView，仅重置状态后重新 load。
+    func fetch(_ url: String, timeout: TimeInterval) -> [String: Any]? {
         guard let target = URL(string: url) else { return nil }
 
         let sem = DispatchSemaphore(value: 0)
         stateLock.lock()
         waitSem = sem
+        captured = nil
+        signaled = false
+        let needBuild = (webView == nil)
         stateLock.unlock()
 
-        let build = {
-            let cfg = WKWebViewConfiguration()
-            cfg.websiteDataStore = .default()
-            cfg.userContentController.add(self, name: "nnCapture")
-            cfg.userContentController.addUserScript(
-                WKUserScript(source: BrowserSession.hookJS,
-                             injectionTime: .atDocumentStart, forMainFrameOnly: false))
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: cfg)
-            wv.navigationDelegate = self
-            self.webView = wv
-            wv.load(URLRequest(url: target, timeoutInterval: self.timeout))
+        if needBuild {
+            DispatchQueue.main.sync {
+                let cfg = WKWebViewConfiguration()
+                cfg.websiteDataStore = .default()
+                cfg.userContentController.add(self, name: "nnCapture")
+                cfg.userContentController.addUserScript(
+                    WKUserScript(source: BrowserSession.hookJS,
+                                 injectionTime: .atDocumentStart, forMainFrameOnly: false))
+                let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: cfg)
+                wv.navigationDelegate = self
+                self.webView = wv
+            }
         }
-        DispatchQueue.main.sync(execute: build)
-
+        DispatchQueue.main.async {
+            self.webView?.load(URLRequest(url: target, timeoutInterval: timeout))
+        }
         _ = sem.wait(timeout: .now() + timeout)
 
-        DispatchQueue.main.sync {
-            self.webView?.stopLoading()
-            self.webView = nil
-        }
+        DispatchQueue.main.async { self.webView?.stopLoading() }
 
         stateLock.lock()
         let result = captured
@@ -153,7 +153,6 @@ private final class BrowserSession: NSObject, WKNavigationDelegate, WKScriptMess
     }
 
     // MARK: - WKScriptMessageHandler
-
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == "nnCapture", let text = message.body as? String,
@@ -166,16 +165,11 @@ private final class BrowserSession: NSObject, WKNavigationDelegate, WKScriptMess
     }
 
     // MARK: - WKNavigationDelegate
-
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         release()
     }
-
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-                 withError error: Error) {
-        release()
-    }
-
+                 withError error: Error) { release() }
     private func release() {
         stateLock.lock()
         if !signaled { signaled = true; waitSem?.signal() }
