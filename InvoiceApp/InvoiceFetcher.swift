@@ -84,6 +84,10 @@ class InvoiceFetcher {
     private var sourceCache: [String: (String, String)] = [:]
     private let sourceLock = NSLock()
     private let nnAPI = "https://nnfp.jss.com.cn/sapi/scan2/getIvcDetailShow.do"
+    /// 共享节流门：所有 302 跳转探测都走这里。
+    /// 探测阶段（isNuonuoSource）在并发池外执行，如果不在这里限速，
+    /// 50 条链接的第一次探测就会裸奔 -> 触发诺诺源站 403 累积封禁。
+    private let probeThrottle = NuonuoThrottle()
 
     init(work: URL) {
         self.work = work
@@ -341,9 +345,14 @@ class InvoiceFetcher {
     }
 
     // 不跟随重定向地拿 Location（诺诺跳板链）
-    private func redirectLocation(_ url: String, cookie: String? = nil) -> (Int, String, [String: String])? {
+    private func redirectLocation(_ url: String, cookie: String? = nil,
+                                  throttle: NuonuoThrottle? = nil) -> (Int, String, [String: String])? {
+        // 所有 302 探测统一走节流门 —— 实测只限 API 会导致
+        // 每条链接 3-4 个跳转请求裸奔，累积触发源站 403 封禁。
+        // 探测阶段拿不到外部 throttle，所以用实例级的共享节流器兜底。
+        (throttle ?? probeThrottle).waitSlot()
         guard let u = URL(string: url) else { return nil }
-        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         req.httpMethod = "GET"
         if let c = cookie, !c.isEmpty { req.setValue(c, forHTTPHeaderField: "Cookie") }
         let sem = DispatchSemaphore(value: 0)
@@ -361,7 +370,7 @@ class InvoiceFetcher {
             }
             sem.signal()
         }.resume()
-        if sem.wait(timeout: .now() + 20) == .timedOut { return nil }
+        if sem.wait(timeout: .now() + 35) == .timedOut { return nil }
         return (code, loc, cookies)
     }
 
@@ -489,7 +498,7 @@ class InvoiceFetcher {
     /// 复用它就不用把同一条跳转链再走一遍（更快，也更不容易被源站限流）
     private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
                                cookie: String = "") -> InvoiceRecord? {
-        guard let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie) else {
+        guard let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie, throttle: throttle) else {
             return failed(FetchError.business + "：跳转链取不到发票标识")
         }
         let detail = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle)
@@ -529,14 +538,19 @@ class InvoiceFetcher {
         return InvoiceRecord(meta: meta, files: files, source: "nuonuo")
     }
 
-    private func nuonuoParams(_ url: String, initialCookie: String = "") -> (String, String)? {
+    private func nuonuoParams(_ url: String, initialCookie: String = "", throttle: NuonuoThrottle? = nil) -> (String, String)? {
         var cur = url
         var cookie = initialCookie
         for _ in 0..<6 {
-            guard let hop = redirectLocation(cur, cookie: cookie.isEmpty ? nil : cookie) else { return nil }
+            guard let hop = redirectLocation(cur, cookie: cookie.isEmpty ? nil : cookie, throttle: throttle) else { return nil }
             let (code, loc, jar) = hop
             if !jar.isEmpty {
                 cookie = jar.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+            }
+            // 403 = 源站限流：温和退避后重试同一跳（不激进 sleep，实测激进反而更差）
+            if code == 403 {
+                throttle?.noteLimit()
+                continue   // 下一轮 for 会重新请求同一个 cur
             }
             if (300..<399).contains(code), !loc.isEmpty {
                 let nxt = URL(string: loc, relativeTo: URL(string: cur))?.absoluteString ?? loc
@@ -571,8 +585,10 @@ class InvoiceFetcher {
             throttle?.waitSlot()
             guard let d = postForm(nnAPI, body: body, headers: ["Referer": referer]),
                   let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
-                lastReason = FetchError.network
-                Thread.sleep(forTimeInterval: 0.35 + Double(attempt) * 0.35)
+                // 403 时 postForm 可能拿到非 JSON 的错误体 —— 视为限流，温和退避
+                throttle?.noteLimit()
+                lastReason = FetchError.tooFrequent
+                Thread.sleep(forTimeInterval: 0.3 + Double(attempt) * 0.3)
                 continue
             }
             if let status = j["status"] as? String {
@@ -1433,7 +1449,7 @@ class NuonuoThrottle {
     private let minInterval: Double
     private let maxInterval: Double
 
-    init(interval: Double = 1.4, minInterval: Double = 0.45, maxInterval: Double = 1.7) {
+    init(interval: Double = 1.0, minInterval: Double = 0.45, maxInterval: Double = 2.0) {
         self.interval = interval
         self.minInterval = minInterval
         self.maxInterval = maxInterval
@@ -1443,7 +1459,7 @@ class NuonuoThrottle {
     func primeForBatch(_ count: Int) {
         lock.lock()
         // 没被限流过就用批大小对应的档位；被罚过则沿用当前慢档
-        if !penalized { interval = count <= 14 ? 0.45 : 1.4 }
+        if !penalized { interval = count <= 14 ? 0.6 : 1.0 }
         penalized = false
         lock.unlock()
     }
@@ -1470,7 +1486,7 @@ class NuonuoThrottle {
     /// 请求成功：缓慢提速
     func noteOK() {
         lock.lock()
-        interval = max(minInterval, interval * 0.99)
+        interval = max(minInterval, interval * 0.95)   // 403 后更快恢复到正常速率，避免整批被拖慢
         lock.unlock()
     }
 }
