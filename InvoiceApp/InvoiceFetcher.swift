@@ -671,9 +671,10 @@ class InvoiceFetcher {
         guard !code.isEmpty else { return failed(FetchError.invalidURL, source: "sinopec") }
         let api = "https://invoice.sinopec.com/api/invoice-digital-download-cos/delivery/getInvoiceDetail?invoiceNo=\(code)"
         let dl = downloadDetailed(api)
-        guard let d = dl.0,
-              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-              let data = j["data"] as? [String: Any] else {
+        // 先把 JSON 解析结果取出来（不放进 guard 的绑定里，
+        // 否则 else 分支里拿不到它，报「cannot find 'j' in scope」）
+        let j: [String: Any]? = dl.0.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        guard let data = j?["data"] as? [String: Any] else {
             // 区分「下载不到」与「接口明确报错」
             if dl.1 != nil { return failed(dl.1!, source: "sinopec") }
             let msg = (j?["message"] as? String) ?? (j?["msg"] as? String) ?? ""
