@@ -487,7 +487,7 @@ body.is-busy .btn-action::after{display:none}
         if (tt) tt.textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
         bar.classList.add('show');
       }
-    } catch (e) { /* 读不到就不显示，不影响主流程 */ }
+    } catch (e) { console.warn('[诊断] 授权条失败：' + e.message); }
   };
 
   window.__needLicense = async (r, j) => {
@@ -1167,7 +1167,11 @@ body.is-busy .btn-action::after{display:none}
         body: new URLSearchParams({urls: urlsText})
       });
       if (!r.ok) {
-        if (r.status === 402) { await window.__needLicense(r, await r.json().catch(() => null)); }
+        if (r.status === 402) {
+          const _jj = await r.json().catch(() => null);
+          log('[诊断] 金额接口 402：' + ((_jj && _jj.error) || '需要激活'), 'err');
+          await window.__needLicense(r, _jj);
+        }
         throw new Error('HTTP ' + r.status);
       }
       const j = await r.json();
@@ -2009,7 +2013,7 @@ body.is-busy .btn-action::after{display:none}
           if (j.buyers && j.buyers[u]) { it.buyer = j.buyers[u]; buyerCache[u] = it.buyer; }
           if (j.tax_ids && j.tax_ids[u]) { it.taxId = j.tax_ids[u]; taxCache[u] = it.taxId; }
         }
-      } catch(e) {}
+      } catch(e) { log('[诊断] 金额接口失败：' + e.message, 'err'); }
     }
     for (let i = 0; i < kunlun.length; i++) {
       const u = kunlun[i], it = kInfo[i] || { amt: 0, buyer: null, taxId: null, hit: false };
@@ -2017,7 +2021,7 @@ body.is-busy .btn-action::after{display:none}
       log((it.hit ? '⚡ ' : '🔍 ') + '[' + (i+1) + '/' + kunlun.length + '] ' + u, 'info');
       if (it.hit) reuse++;
       if (amt) { total += amt; ok++; log('  ✓ ¥' + amt.toFixed(2), 'amt'); }
-      else { fail++; log('  ⚠ 未提取到金额', 'warn'); }
+        else { fail++; log('  ⚠ 未提取到金额 [诊断] 链接=' + u + ' 已缓存金额=' + JSON.stringify(amountCache[u] || null) + ' 后端金额keys=' + Object.keys(window.__lastAmounts || {}).slice(0, 2).join(','), 'warn'); }
       const key = buyer || '未识别购买方';
       if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count: 0, amount: 0 });
       const s = buyerStats.get(key); s.count++; s.amount += amt; if (taxId) s.taxIds.add(taxId);
