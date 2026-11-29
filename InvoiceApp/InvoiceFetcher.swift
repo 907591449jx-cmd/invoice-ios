@@ -492,7 +492,7 @@ class InvoiceFetcher {
     /// 复用它就不用把同一条跳转链再走一遍（更快，也更不容易被源站限流）
     private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
                                cookie: String = "") -> InvoiceRecord? {
-        // 诺诺只走浏览器渲染：实测 0.4s/张、不会 403 累积。
+        // 诺诺只走浏览器渲染：2 路并发 + 失败自动重试 3 次（内部实现），不会 403 累积。
         // 隐藏 WKWebView 打开短链，页面自己调接口，JS hook 捕获 JSON，
         // 响应里就带四种文件 URL —— 取数与下载一步完成。
         // HTTP 快速通道已停用（403 累积、越跑越坏），nuonuoParams / nuonuoDetail
@@ -1071,6 +1071,7 @@ class InvoiceFetcher {
     // MARK: - PDF 转 JPG
 
     func pdfToJpg(_ data: Data) -> Data? {
+        // firstPageImage 是整页渲染（PDFKit draw），文字型/图片型 PDF 都能转出图
         guard let doc = PDFDocumentProxy(data: data), let image = doc.firstPageImage else { return nil }
         return image.jpegData(compressionQuality: 0.92)
     }
@@ -1124,7 +1125,14 @@ class InvoiceFetcher {
         // 勾了图片但源站没图：用 PDF 首页转 JPG 补上
         for i in 0..<manifest.count {
             guard manifest[i]["_needJpg"] as? Bool == true else { continue }
-            guard let pd = pdfBytes[i], let jpg = pdfToJpg(pd) else { continue }
+            guard let pd = pdfBytes[i] else {
+                manifest[i]["error"] = FetchError.saveFailed + "（PDF 未下载，无法转图片）"
+                continue
+            }
+            guard let jpg = pdfToJpg(pd) else {
+                manifest[i]["error"] = FetchError.saveFailed + "（PDF 转图片失败）"
+                continue
+            }
             writeOne(jpg, idx: i, fmt: "jpg", seq: seqOf(manifest, i), buyer: buyerOf(manifest, i),
                      amount: amountOf(manifest, i), no: noOf(manifest, i), out: out, byBuyer: byBuyer,
                      manifest: &manifest)
