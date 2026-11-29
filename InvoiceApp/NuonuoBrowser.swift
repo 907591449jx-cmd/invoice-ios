@@ -1,16 +1,39 @@
 import Foundation
 import WebKit
 
-/// 诺诺浏览器兜底：用隐藏 WKWebView 打开短链，页面自己调 getIvcDetailShow，
+/// 诺诺浏览器渲染：隐藏 WKWebView 打开短链，页面自己调 getIvcDetailShow，
 /// 注入 JS hook 捕获响应 JSON。浏览器带完整 JS 环境 / Cookie / Referer，
 /// 源站风控按真实用户访问处理，不会像纯 HTTP POST 那样累积 403。
 ///
-/// 与服务端 Playwright 渲染兜底同构；串行执行（gate）避免并发触发风控。
-final class NuonuoBrowser: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+/// 2 路并发（实测稳定），失败自动重试 3 次。每次请求用独立 session，
+/// 避免并发共享状态互相覆盖。
+final class NuonuoBrowser {
     static let shared = NuonuoBrowser()
 
-    /// 串行门：并发池里最多一条走浏览器兜底
-    private let gate = DispatchSemaphore(value: 1)
+    /// 并发门：2 路同时渲染。实测 1 路 0.4s/张、8 路会触发风控，2 路是稳定与速度的平衡点。
+    private let gate = DispatchSemaphore(value: 2)
+
+    /// 取数，失败自动重试 3 次（共 4 次尝试）
+    func fetchJSON(_ url: String, attempts: Int = 3) -> [String: Any]? {
+        guard !Thread.isMainThread else { return nil }
+        for i in 0...attempts {
+            gate.wait()
+            let result = BrowserSession(url: url, timeout: 12).fetch()
+            gate.signal()
+            if let j = result, (j["status"] as? String) == "0000" { return j }
+            if i < attempts {
+                // 温和退避：0.3s / 0.6s / 0.9s，避免激进重试反而拖慢
+                Thread.sleep(forTimeInterval: 0.3 * Double(i + 1))
+            }
+        }
+        return nil
+    }
+}
+
+/// 单次渲染会话：自己的 WebView + 状态，并发之间完全隔离
+private final class BrowserSession: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private let url: String
+    private let timeout: TimeInterval
     private let stateLock = NSLock()
     private var webView: WKWebView?
     private var waitSem: DispatchSemaphore?
@@ -45,20 +68,17 @@ final class NuonuoBrowser: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     })();
     """
 
+    init(url: String, timeout: TimeInterval) {
+        self.url = url
+        self.timeout = timeout
+    }
+
     /// 同步取数：后台线程调用，主线程建 WebView，等待接口响应
-    /// - Returns: getIvcDetailShow 的 JSON（status=0000 或业务错误原文）
-    func fetchJSON(_ url: String, timeout: TimeInterval = 18) -> [String: Any]? {
-        // 这里靠 semaphore 等主线程回调，主线程自己调用会死锁。
-        // 正常只在 Router 的后台 worker 里触发；万一从主线程进来就放弃兜底。
-        guard !Thread.isMainThread, let target = URL(string: url) else { return nil }
+    func fetch() -> [String: Any]? {
+        guard let target = URL(string: url) else { return nil }
 
-        gate.wait()
-        defer { gate.signal() }
-
-        stateLock.lock()
-        captured = nil
-        signaled = false
         let sem = DispatchSemaphore(value: 0)
+        stateLock.lock()
         waitSem = sem
         stateLock.unlock()
 
@@ -67,22 +87,21 @@ final class NuonuoBrowser: NSObject, WKNavigationDelegate, WKScriptMessageHandle
             cfg.websiteDataStore = .default()
             cfg.userContentController.add(self, name: "nnCapture")
             cfg.userContentController.addUserScript(
-                WKUserScript(source: NuonuoBrowser.hookJS,
+                WKUserScript(source: BrowserSession.hookJS,
                              injectionTime: .atDocumentStart, forMainFrameOnly: false))
             let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: cfg)
             wv.navigationDelegate = self
             self.webView = wv
-            wv.load(URLRequest(url: target, timeoutInterval: timeout))
+            wv.load(URLRequest(url: target, timeoutInterval: self.timeout))
         }
-        if Thread.isMainThread { build() } else { DispatchQueue.main.sync(execute: build) }
+        DispatchQueue.main.sync(execute: build)
 
         _ = sem.wait(timeout: .now() + timeout)
 
-        let cleanup = {
+        DispatchQueue.main.sync {
             self.webView?.stopLoading()
             self.webView = nil
         }
-        if Thread.isMainThread { cleanup() } else { DispatchQueue.main.sync(execute: cleanup) }
 
         stateLock.lock()
         let result = captured
@@ -107,13 +126,15 @@ final class NuonuoBrowser: NSObject, WKNavigationDelegate, WKScriptMessageHandle
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        stateLock.lock()
-        if !signaled { signaled = true; waitSem?.signal() }
-        stateLock.unlock()
+        release()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
+        release()
+    }
+
+    private func release() {
         stateLock.lock()
         if !signaled { signaled = true; waitSem?.signal() }
         stateLock.unlock()
