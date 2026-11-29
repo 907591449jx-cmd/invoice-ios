@@ -720,8 +720,20 @@ body.is-busy .btn-action::after{display:none}
     updateLinkCount();
   };
   const tickTimer = () => { if (startTime) $('statTime').textContent = ((Date.now()-startTime)/1000).toFixed(1) + 's'; };
-  const startTimer = () => { startTime = Date.now(); timerId = setInterval(tickTimer, 100); };
-  const stopTimer = () => { clearInterval(timerId); timerId = null; tickTimer(); };
+  // 防重复：起新表前先清掉任何已存在的 interval（之前 startTimer 被调两次时，
+  // 第一个 id 被覆盖，stopTimer 只清第二个，第一个永远在跑 → 处理完还跑秒）
+  const startTimer = () => {
+    if (timerId) { clearInterval(timerId); timerId = null; }
+    startTime = Date.now();
+    timerId = setInterval(tickTimer, 100);
+  };
+  // 停表：清 interval + 清 startTime，双保险。保留最后一次读数。
+  const stopTimer = () => {
+    if (timerId) clearInterval(timerId);
+    timerId = null;
+    tickTimer();
+    startTime = null;
+  };
   // 顶栏：静止保持通透（液态感），一滚动就转实，保证标题永远清晰
   let lastScrolled = false;
   const syncHeader = () => {
@@ -2285,7 +2297,7 @@ body.is-busy .btn-action::after{display:none}
     } finally {
       // 兜底：无论哪条流程异常/卡在收尾，都必须停表、恢复按钮。
       // 之前「链接都处理完还在跑秒、开始处理/打包下载灰」就是收尾 await 卡住。
-      if (timerId) stopTimer();
+      stopTimer();   // 幂等：无条件清，防止任何残留 interval
       setRunning(false);
       if (token || dlFiles.length) btnPack.disabled = false;
     }
