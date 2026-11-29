@@ -1,10 +1,4 @@
 {
   "v": 1,
-  "revoked": [
-    {
-      "id": "aabbccdd99001122",
-      "t": 1795923156,
-      "note": "\\u5de5\\u4f5c\\u6d41\\u81ea\\u6d4b2"
-    }
-  ]
+  "revoked": []
 }
