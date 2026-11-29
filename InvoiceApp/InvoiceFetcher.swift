@@ -90,7 +90,9 @@ class InvoiceFetcher {
         // 带协议
         let withSchema = "https?://[^\\s<>\"'，。；）),、]+"
         // 无协议裸域名（负向后顾避免从域名中间开始匹配）
-        let bare = "(?i)(?<![a-z0-9.\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,10}/[^\\s<>\"'，。；）),、]*)"
+        // 注意：Swift 用的是 ICU 正则，不支持 (?i) 内联标志（会整条匹配失败），
+        // 大小写不敏感必须走 options: [.caseInsensitive]
+        let bare = "(?<![a-z0-9.\\-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,10}/[^\\s<>\"'，。；）),、]*)"
 
         let lines = text.components(separatedBy: .newlines)
         for (lineNo, rawLine) in lines.enumerated() {
@@ -115,7 +117,7 @@ class InvoiceFetcher {
                 }
             }
             // 2) 无协议：短信里常见「请点击invoice.sinopec.com/xxxx」
-            if let re = try? NSRegularExpression(pattern: bare, options: []) {
+            if let re = try? NSRegularExpression(pattern: bare, options: [.caseInsensitive]) {
                 for m in re.matches(in: rawLine, range: NSRange(location: 0, length: ns.length)) {
                     if covered.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) { continue }
                     let raw = stripListNumber(trimTail(ns.substring(with: m.range)))
