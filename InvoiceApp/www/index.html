@@ -1636,6 +1636,25 @@ body.is-busy .btn-action::after{display:none}
     return res;
   };
 
+  // 统一逐条日志：链接 + 每格式真实文件名 + 金额 + 购买方/税号。
+  // 后端、昆仑、诺诺、jss 四条路径都走这里，保证日志长得一模一样。
+  const logItem = (o) => {
+    const idx = o.idx || 1, tot = o.total || 1;
+    if (o.error) {
+      log('❌ [' + idx + '/' + tot + '] ' + (o.url || ''), 'err');
+      log('   ' + o.error, 'err');
+      return;
+    }
+    log('📥 [' + idx + '/' + tot + '] ' + (o.url || ''), 'info');
+    const nm = o.names || {};
+    const keys = ['PDF','XML','OFD','JPG'].filter(k => nm[k]);
+    if (keys.length) keys.forEach(k => log(k + ': ' + nm[k], 'info'));
+    else if (o.formats && o.formats.length) log('格式：' + o.formats.join('、'), 'info');
+    if (o.amount != null && o.amount !== '' && Number(o.amount)) log('¥' + Number(o.amount).toFixed(2), 'amt');
+    const who = o.buyer || o.seller || '';
+    if (who) log('🏢 ' + who + (o.taxId ? ' | ' + o.taxId : ''), 'info');
+  };
+
   // 每条处理完立即输出：链接 + 格式 + 金额，并同步实时统计。
   // 返回 {ok, fail, amt} 增量，供调用方累加。
   const emitOne = (u, got, i, total) => {
@@ -1648,16 +1667,15 @@ body.is-busy .btn-action::after{display:none}
       return { ok:0, fail:1, amt:0 };
     }
     dlFiles.push(res);
-    log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
+    const names = {};
     ['pdf','xml','ofd','jpg'].forEach(k => {
-      if (!want[k] || !res.files[k]) return;
-      const nm = (res.files[k] && res.files[k].name) ? String(res.files[k].name) : '';
-      log(k.toUpperCase() + ': ' + nm, 'info');
+      if (want[k] && res.files[k] && res.files[k].name) names[k.toUpperCase()] = String(res.files[k].name);
     });
     const a = res.amount;
     let add = 0;
-    if (a != null) { add = a; amountCache[u] = a; log('¥' + a.toFixed(2), 'amt'); }
-    else amountCache[u] = 0;
+    if (a != null) add = a;
+    logItem({ idx:i+1, total, url:u, names, amount:a, buyer:res.buyer, taxId:res.taxId });
+    if (a != null) amountCache[u] = a; else amountCache[u] = 0;
     const key = res.buyer || '未识别购买方';
     if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
     const bs = buyerStats.get(key); bs.count++; bs.amount += add;
@@ -1866,7 +1884,6 @@ body.is-busy .btn-action::after{display:none}
       const got = fetched[i] || { err: new Error('已取消') };
       if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] 下载失败: ' + got.err.message, 'err'); amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue; }
       try {
-        log('📥 [' + (i+1) + '/' + total + '] ' + urls[i], 'info');
         const res = got.res;
         const want = {pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked};
         // 勾选的格式一个都没有（这个包里只有别的格式）：不算成功，
@@ -1877,12 +1894,10 @@ body.is-busy .btn-action::after{display:none}
           amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue;
         }
         dlFiles.push(res); ok++;
-        const gotFmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
-        if (gotFmts.length) log('    格式：' + gotFmts.join('、'), 'info');
         if (res.xmlText) {
           const doc = parseXML(res.xmlText);
           a = extractAmount(doc);
-          if (a != null) { amt += a; amountCache[urls[i]] = a; log('    ¥' + a.toFixed(2), 'amt'); } else amountCache[urls[i]] = 0;
+          if (a != null) { amt += a; amountCache[urls[i]] = a; } else amountCache[urls[i]] = 0;
           const b = extractBuyer(doc), tid = extractTaxId(doc);
           res.buyer = b || '未识别购买方'; res.taxId = tid || '';
           res.amount = a != null ? a : null;
@@ -1890,7 +1905,7 @@ body.is-busy .btn-action::after{display:none}
           res.seller = extractSeller(doc) || sellerFromText(res.xmlText);
           res.invoiceNo = extractInvoiceNo(doc) || invoiceNoFromText(res.xmlText);
           res.sellerTaxId = extractSellerTaxId(doc) || sellerTaxFromText(res.xmlText);
-          log('    🏢 ' + res.buyer + (tid ? '｜' + tid : ''), 'info');
+
         } else { amountCache[urls[i]] = 0; res.buyer = '未识别购买方'; res.amount = null; res.date = ''; res.seller = '';
                  res.invoiceNo = ''; res.sellerTaxId = ''; }
         // 发票号兜底：包里文件名（01_2632700000201876116.pdf 之类）带 18 位以上数字
@@ -1901,6 +1916,11 @@ body.is-busy .btn-action::after{display:none}
           }
         }
         if (!res.invoiceNo) { const m = String(urls[i]).match(/\d{18,}/); if (m) res.invoiceNo = m[0]; }
+        const nmK = {};
+        ['pdf','xml','ofd','jpg'].forEach(k => {
+          if (want[k] && res.files[k] && res.files[k].name) nmK[k.toUpperCase()] = String(res.files[k].name);
+        });
+        logItem({ idx:i+1, total, url:urls[i], names:nmK, amount:a, buyer:res.buyer, taxId:res.taxId });
         if (!buyerStats.has(res.buyer)) buyerStats.set(res.buyer, {taxIds:new Set(), count:0, amount:0});
         const s = buyerStats.get(res.buyer); s.count++; if (a != null) s.amount += a; if (res.taxId) s.taxIds.add(res.taxId);
         addTitlePair(res.buyer, res.taxId, a);
@@ -2169,17 +2189,8 @@ body.is-busy .btn-action::after{display:none}
               if (m.skipped) continue;
               const idx = m.seq || shownRecent;
               const tot = ((st.progress && st.progress.total) | 0) || recent.length;
-              if (m.error) {
-                log('❌ [' + idx + '/' + tot + '] ' + (m.url || ''), 'err');
-                log('   ' + m.error, 'err');
-              } else {
-                log('📥 [' + idx + '/' + tot + '] ' + (m.url || ''), 'info');
-                const nm = m.names || {};
-                const keys = ['PDF','XML','OFD','JPG'].filter(k => nm[k]);
-                if (keys.length) keys.forEach(k => log(k + ': ' + nm[k], 'info'));
-                else if (m.files && m.files.length) log('格式：' + m.files.join('、'), 'info');
-                if (m.amount) log('¥' + Number(m.amount).toFixed(2), 'amt');
-              }
+              logItem({ idx, total: tot, url: m.url, names: m.names, formats: m.files,
+                        amount: m.amount, buyer: m.buyer, taxId: m.tax_id, error: m.error });
             }
           }
           // ===== 核心：所有链接都出结果了，就是结束了 =====
@@ -2269,8 +2280,17 @@ body.is-busy .btn-action::after{display:none}
       const amt = (m.amount != null && m.amount !== '') ? ' ¥' + Number(m.amount).toFixed(2) : '';
       const miss = (m.missing && m.missing.length) ? '（未提供 ' + m.missing.join('/') + '）' : '';
       if (!liveShown) {
-        log('  ✓ #' + seq + ' ' + (m.kind ? '[' + (m.kind === 'query' ? '查询' : '直链') + '] ' : '') + '[' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
-        if (m.files && m.files.length) log('    格式：' + m.files.join('、'), 'info');
+        // files 可能是真实文件名（落盘后），也可能只有格式名（兜底挽回的条目）：
+        // 有扩展名按文件名展示，没有就退回「格式：PDF、XML」，绝不显示成「PDF: PDF」
+        const nmF = {}, fmtsOnly = [];
+        (m.files || []).forEach(f => {
+          const str = String(f);
+          if (str.indexOf('.') < 0) { fmtsOnly.push(str.toUpperCase()); return; }
+          const ext = str.split('.').pop().toUpperCase();
+          if (['PDF','XML','OFD','JPG'].includes(ext)) nmF[ext] = str;
+        });
+        logItem({ idx: seq, total: manifest.length, url: m.url, names: nmF, formats: fmtsOnly,
+                  amount: m.amount, buyer: m.buyer || m.seller, taxId: m.tax_id });
       }
       const key = m.buyer || m.seller || '未识别购买方';
       if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count:0, amount:0 });
