@@ -1115,8 +1115,8 @@ class InvoiceRouter {
                 saved[i].removeValue(forKey: "seq")
             }
         }
-        let packed = self.fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
-        if packed == nil {
+        let savedOK = self.fetcher.saveFiles(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
+        if !savedOK {
             // 打包失败：不能把没有对应 zip 的 token 交给前端（否则按钮亮了却下不到东西）
             for i in 0..<saved.count {
                 if (saved[i]["error"] as? String ?? "").isEmpty {
@@ -1138,14 +1138,15 @@ class InvoiceRouter {
         }.count
         let fail = publicManifest.count - ok - skipped
         let amount: Double = publicManifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
-        let zipPath = work.appendingPathComponent(token + ".zip")
-        if let data = packed, (try? data.write(to: zipPath)) != nil {
+        // 处理阶段不打包：文件已落盘，zip 由「打包下载」按需生成，
+        // 这样「开始处理」在所有链接出结果时就结束，不被打包拖住。
+        if savedOK {
             saveTokenMeta(token, ["owner": email, "amount": amount, "buyer": zipBuyer(publicManifest)])
             addToLibrary(token, manifest: publicManifest, owner: email)
         }
         updateJob(jid) { j in
             j.state = "done"
-            j.result = ["token": packed == nil ? "" : token,
+            j.result = ["token": savedOK ? token : "",
                         "summary": ["total": publicManifest.count, "ok": ok, "fail": fail,
                                     "skip": skipped, "amount": amount],
                         "cancelled": jobCancelled(jid),
@@ -1494,7 +1495,17 @@ class InvoiceRouter {
         let meta = tokenMeta(token) ?? [:]
         guard (meta["owner"] as? String ?? "") == email else { return .json(["ok": false], status: 403) }
         let zip = work.appendingPathComponent(token + ".zip")
-        guard let data = try? Data(contentsOf: zip) else { return HTTPResp(status: 404) }
+        // 按需打包：处理阶段只落盘，zip 在用户点「打包下载」时才生成（生成一次后复用）
+        let data: Data
+        if let cached = try? Data(contentsOf: zip), !cached.isEmpty {
+            data = cached
+        } else {
+            let dir = work.appendingPathComponent(token, isDirectory: true)
+            guard fm.fileExists(atPath: dir.path),
+                  let built = self.fetcher.packDirectory(dir) else { return HTTPResp(status: 404) }
+            try? built.write(to: zip)
+            data = built
+        }
         // 与网页版一致：月.日_总金额元_购买方.zip（日期取当天）
         let cal = Calendar.current
         let now = Date()
