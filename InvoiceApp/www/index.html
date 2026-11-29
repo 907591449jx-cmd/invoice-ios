@@ -1168,7 +1168,7 @@ body.is-busy .btn-action::after{display:none}
       if (st) {
         if (st.state === 'done') {
           if (!st.amounts) throw new Error('响应异常');
-          return { amounts: st.amounts, buyers: st.buyers || {}, tax_ids: st.tax_ids || {} };
+          return { amounts: st.amounts, buyers: st.buyers || {}, tax_ids: st.tax_ids || {}, items: st.items || [] };
         }
         if (st.state === 'error') throw new Error(st.error || '金额提取失败');
       }
@@ -1350,7 +1350,10 @@ body.is-busy .btn-action::after{display:none}
   window.copyWithTotal = async () => {
     ping();
     organizeUrls();
-    const urls = getRawUrls();
+    // 用后端权威清单（与金额接口的 key 同源，避免金额查不到）
+    const rawText = urlList.value;
+    await syncAuthItems(rawText);
+    const urls = effectiveUrls();
     if (!urls.length) { log('❌ 没有可复制的链接', 'err'); return; }
     btnCopy.disabled = true; btnCopy.classList.remove('copied', 'failed'); btnCopy.textContent = '⏳提取中…';
     const amounts = {}, buyers = {};
@@ -1697,7 +1700,10 @@ body.is-busy .btn-action::after{display:none}
     }
   };
   const backendProcess = async () => {
-    const urls = getRawUrls();
+    // 先让后端做权威解析（同一段文本 -> 唯一一份链接清单），后续全程用它的 url
+    const rawText = urlList.value;
+    await syncAuthItems(rawText);
+    const urls = effectiveUrls();
     if (!urls.length) { log('请先输入有效的发票链接', 'err'); return null; }
     setRunning(true); token = null; dlFiles = []; buyerStats.clear(); titleGroups.clear(); btnPack.disabled = true;
     currentJob = null; userCancelled = false; lastFailedUrls = [];
@@ -1705,7 +1711,8 @@ body.is-busy .btn-action::after{display:none}
     logBox.innerHTML=''; $('buyerSummary').innerHTML='';
     log('开始处理 ' + urls.length + ' 张发票（服务端解析）…', 'info'); startTimer();
     const body = new URLSearchParams();
-    body.set('urls', urls.join('\n'));
+    // 提交原始文本：后端自己解析，保证与返回的权威清单同源
+    body.set('urls', rawText);
     getFormats().forEach(f => body.append('formats', f));
     body.set('by_buyer', $('byBuyer').checked ? '1' : '0');
     try {
@@ -1771,14 +1778,16 @@ body.is-busy .btn-action::after{display:none}
       if (m.error) {
         // 「已取消」是用户主动停的，不算失败，不进重试清单
         if (m.url && m.error !== '已取消') lastFailedUrls.push(m.url);
-        log('  ✗ 第 ' + m.idx + ' 条 [' + (m.source||'') + '] ' + m.error, 'err');
+        // 类型标识：查询链接要跟随跳转（慢），直链直接下（快）
+        const kindTag = m.kind === 'query' ? '查询' : (m.kind === 'file' ? '直链' : '');
+        log('  ✗ 第 ' + m.idx + ' 条 ' + (kindTag ? '[' + kindTag + '] ' : '') + '[' + (m.source||'') + '] ' + m.error, 'err');
         continue;
       }
       // 编号统一用 seq（成功序，与文件名、明细表一致）；旧响应没有 seq 时退回 idx
       const seq = String(m.seq || m.idx).padStart(2, '0');
       const amt = (m.amount != null && m.amount !== '') ? ' ¥' + Number(m.amount).toFixed(2) : '';
       const miss = (m.missing && m.missing.length) ? '（未提供 ' + m.missing.join('/') + '）' : '';
-      log('  ✓ #' + seq + ' [' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
+      log('  ✓ #' + seq + ' ' + (m.kind ? '[' + (m.kind === 'query' ? '查询' : '直链') + '] ' : '') + '[' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
       if (m.files && m.files.length) log('    ' + m.files.join('  '), 'info');
       const key = m.buyer || m.seller || '未识别购买方';
       if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count:0, amount:0 });
@@ -1814,6 +1823,8 @@ body.is-busy .btn-action::after{display:none}
   window.retryFailed = () => {
     if (!lastFailedUrls.length) return;
     urlList.value = lastFailedUrls.join('\n');
+    // 重试清单来自后端权威清单，链接与金额 key 依然同源
+    authItems = authItems.filter(it => lastFailedUrls.indexOf(it.url) >= 0);
     syncPh(); updateLinkCount();
     const rb = $('btnRetry'); if (rb) rb.style.display = 'none';
     log('已把 ' + lastFailedUrls.length + ' 条失败链接填回输入框，直接点「开始处理」重试', 'info');
@@ -1860,8 +1871,15 @@ body.is-busy .btn-action::after{display:none}
   // ============ 主入口：分流（纯昆仑→前端直连，其它→后端）============
   window.startProcess = async () => {
     ping();
-    const urls = getRawUrls();
+    // 先让后端做权威解析：同一段文本 -> 唯一一份链接清单（前后端同源）
+    const rawText = urlList.value;
+    await syncAuthItems(rawText);
+    const urls = effectiveUrls();
     if (!urls.length) { log('请先输入有效的发票链接', 'err'); return; }
+    // 批量校验：提交前先看清哪些是查询链接（要跟随跳转，慢）、哪些是直链（快）
+    const q = authItems.filter(it => it.kind === "query").length;
+    const f = authItems.filter(it => it.kind === "file").length;
+    log('校验：共 ' + urls.length + ' 条（查询链接 ' + q + ' / 直链 ' + f + '）', 'info');
     if (urls.every(isKunlun)) await frontendDownload(urls);   // 你原版：纯网页直连
     else await backendProcess();                               // 混合/诺诺/石化/OSS：服务端
   };
@@ -1869,7 +1887,10 @@ body.is-busy .btn-action::after{display:none}
   window.calculateTotal = async () => {
     ping();
     organizeUrls();                        // 先整理发票链接（去重/去杂）
-    const urls = getRawUrls();
+    // 用后端权威清单（与金额接口的 key 同源，避免金额查不到）
+    const rawText = urlList.value;
+    await syncAuthItems(rawText);
+    const urls = effectiveUrls();
     if (!urls.length) return log('请先输入有效的发票链接', 'err');
     logBox.innerHTML = ''; $('buyerSummary').innerHTML = '';
     buyerStats.clear(); titleGroups.clear();
