@@ -2080,6 +2080,7 @@ body.is-busy .btn-action::after{display:none}
       // 原 budget=303s 会在后端还在跑时提前退出，定时器不停、重试按钮也不显示。
       const budget = 60 * 60 * 1000;
       let lastState = '';
+      let shownRecent = 0;   // 已输出的实时链接数
       while (true) {
         await sleep(1500);
         let st = null;
@@ -2102,6 +2103,17 @@ body.is-busy .btn-action::after{display:none}
             updateStat({ total: st.progress?.total || 0, ok: st.live.ok|0,
                          fail: st.live.fail|0, skip: st.live.skip|0,
                          amount: Number(st.live.amount||0) }, false);
+            // 实时逐条输出链接（后端 live.recent 增量），处理一条显示一条
+            const recent = st.live.recent || [];
+            while (shownRecent < recent.length) {
+              const m = recent[shownRecent++];
+              if (m.skipped) continue;
+              if (m.error) log('  ✗ ' + (m.url || '') + ' ' + m.error, 'err');
+              else {
+                log('  ✓ ' + (m.url || '') + (m.amount ? ' ¥' + Number(m.amount).toFixed(2) : ''), 'ok');
+                if (m.files && m.files.length) log('    格式：' + m.files.join('、'), 'info');
+              }
+            }
           }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); stopTimer(); setRunning(false); return null; }
@@ -2113,21 +2125,20 @@ body.is-busy .btn-action::after{display:none}
       }
       currentJob = null;
       token = data.token;
-      // 失败项浏览器兜底（带 try 保护，绝不影响收尾）
-      try {
-        const saved = await rescueFailures(data.manifest || []);
+      // ===== 收尾第一优先：拿到 done 立刻停表 + 亮按钮，绝不被后续任何异步卡住 =====
+      updateStat(data.summary);
+      btnPack.disabled = false;
+      stopTimer(); setRunning(false);
+      // 结果渲染与失败兜底全部 fire-and-forget，不 await、不阻塞收尾。
+      // 之前 await rescueFailures（5 条 × 浏览器渲染）会卡 60s+，导致计时不停、按钮全灰。
+      renderResults(data.manifest, true).catch(() => {});
+      rescueFailures(data.manifest || []).then(saved => {
         if (saved) {
           const okN = (data.manifest || []).filter(m => !m.error && !m.skipped).length;
           const amtN = (data.manifest || []).reduce((a, m) => a + (Number(m.amount) || 0), 0);
-          data.summary = Object.assign({}, data.summary, { ok: okN, fail: data.summary.fail - saved, amount: amtN });
-          updateStat(data.summary);
+          updateStat({ ...data.summary, ok: okN, fail: data.summary.fail - saved, amount: amtN });
         }
-      } catch(e) { /* 兜底异常不影响主流程 */ }
-      updateStat(data.summary);
-      // 收尾先做：不等 renderResults（它逐条渲染 + 抬头对比，卡住会导致按钮灰、计时跑）
-      btnPack.disabled = false;
-      stopTimer(); setRunning(false);
-      renderResults(data.manifest).catch(() => {});
+      }).catch(() => {});
       // 完成文案放最后：打包按钮亮了、计时停了，才说「完成」
       if (data.cancelled) {
         log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
@@ -2138,7 +2149,7 @@ body.is-busy .btn-action::after{display:none}
       return data;
     } catch(e) { log('请求出错：' + e.message, 'err'); stopTimer(); setRunning(false); return null; }
   };
-  const renderResults = async (manifest) => {
+  const renderResults = async (manifest, liveShown) => {
     lastFailedUrls = [];
     // 失败原因归类：让用户一眼看出哪类问题最多（网络/失效/源站拒绝/格式…）
     const failReasons = new Map();
@@ -2166,8 +2177,10 @@ body.is-busy .btn-action::after{display:none}
       const seq = String(m.seq || m.idx).padStart(2, '0');
       const amt = (m.amount != null && m.amount !== '') ? ' ¥' + Number(m.amount).toFixed(2) : '';
       const miss = (m.missing && m.missing.length) ? '（未提供 ' + m.missing.join('/') + '）' : '';
-      log('  ✓ #' + seq + ' ' + (m.kind ? '[' + (m.kind === 'query' ? '查询' : '直链') + '] ' : '') + '[' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
-      if (m.files && m.files.length) log('    格式：' + m.files.join('、'), 'info');
+      if (!liveShown) {
+        log('  ✓ #' + seq + ' ' + (m.kind ? '[' + (m.kind === 'query' ? '查询' : '直链') + '] ' : '') + '[' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
+        if (m.files && m.files.length) log('    格式：' + m.files.join('、'), 'info');
+      }
       const key = m.buyer || m.seller || '未识别购买方';
       if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count:0, amount:0 });
       const bs = buyerStats.get(key); bs.count++;
