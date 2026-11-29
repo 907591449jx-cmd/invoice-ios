@@ -1149,7 +1149,9 @@ class InvoiceFetcher {
 
     // MARK: - 落盘 + 打包
 
-    func saveAndPack(token: String, manifest: inout [[String: Any]], out: URL, saveFmts: Set<String>, byBuyer: Bool) -> Data? {
+    /// 只把发票文件真正写到手机上（不打包）。
+    /// 打包交给「打包下载」按钮按需触发——处理流程不该等 zip。
+    func saveFiles(token: String, manifest: inout [[String: Any]], out: URL, saveFmts: Set<String>, byBuyer: Bool) -> Bool {
         // files 在解析阶段存的是格式名（供日志显示），落盘前清空改为真实文件名
         for i in 0..<manifest.count {
             if (manifest[i]["error"] as? String ?? "").isEmpty { manifest[i]["files"] = [String]() }
@@ -1220,8 +1222,11 @@ class InvoiceFetcher {
         }
         // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
         writeDetailCSV(manifest: manifest, out: out)
-        return zipDirectory(out)
+        return true
     }
+
+    /// 打包目录（点「打包下载」时才调用）
+    func packDirectory(_ dir: URL) -> Data? { return zipDirectory(dir) }
 
     /// 格式归一化：jpg/jpeg/png 统一按 jpg 处理
     private func normFmt(_ f: String) -> String {
