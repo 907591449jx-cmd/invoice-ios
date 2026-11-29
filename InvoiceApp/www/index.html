@@ -1207,6 +1207,7 @@ body.is-busy .btn-action::after{display:none}
       if (st) {
         if (st.state === 'done') {
           if (!st.amounts) throw new Error('响应异常');
+          window.__lastAmounts = st.amounts;   // [诊断] 保存后端返回供日志排查
           return { amounts: st.amounts, buyers: st.buyers || {}, tax_ids: st.tax_ids || {}, items: st.items || [] };
         }
         if (st.state === 'error') throw new Error(st.error || '金额提取失败');
@@ -2048,7 +2049,7 @@ body.is-busy .btn-action::after{display:none}
         const amt = Number(amountCache[u]) || 0;
         const buyer = buyerCache[u] || null;
         if (amt > 0) { total += amt; ok++; log('  ✓ ¥' + amt.toFixed(2), 'amt'); }
-        else { fail++; log('  ⚠ 未提取到金额', 'warn'); }
+        else { fail++; log('  ⚠ 未提取到金额 [诊断2] 链接=' + u + ' 缓存=' + JSON.stringify(amountCache[u] || null) + ' 后端返回keys=' + Object.keys(window.__lastAmounts || {}).slice(0, 3).join(',') + ' 后端值=' + String((window.__lastAmounts||{})[u]), 'warn'); }
         const key = buyer || '未识别购买方';
         if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count: 0, amount: 0 });
         const s = buyerStats.get(key); s.count++; s.amount += amt;
