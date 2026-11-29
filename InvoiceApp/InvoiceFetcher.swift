@@ -326,6 +326,24 @@ class InvoiceFetcher {
         return downloadDetailed(url, maxRetries: maxRetries).0
     }
 
+    /// 落盘阶段专用：短超时、不重试。
+    /// 文件下载卡住不该让整批打包等 180s × 2 次 —— 失败就跳过该格式。
+    private func downloadForSave(_ url: String) -> Data? {
+        guard let u = URL(string: url) else { return nil }
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        req.httpMethod = "GET"
+        let sem = DispatchSemaphore(value: 0)
+        var got: Data?
+        var code = 0
+        let task = session.dataTask(with: req) { d, r, _ in
+            got = d; code = (r as? HTTPURLResponse)?.statusCode ?? 0; sem.signal()
+        }
+        task.resume()
+        if sem.wait(timeout: .now() + 20) == .timedOut { task?.cancel(); return nil }
+        guard (200..<300).contains(code), let d = got, !d.isEmpty else { return nil }
+        return d
+    }
+
     private func postForm(_ url: String, body: [String: String], headers: [String: String]? = nil) -> Data? {
         guard let u = URL(string: url) else { return nil }
         var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
@@ -1105,7 +1123,7 @@ class InvoiceFetcher {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
-                    if let d = self.downloadBytes(t.url, maxRetries: 2), !d.isEmpty {
+                    if let d = self.downloadForSave(t.url), !d.isEmpty {
                         box.add(t.idx, t.fmt, d)
                     }
                 }
