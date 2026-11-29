@@ -528,14 +528,15 @@ class InvoiceFetcher {
     /// 2s 间隔 29/30。用共享 throttle 自适应，避免「失败后才回退浏览器」白费一次请求。
     // 固定 2s：实测连打 48 条第 30 条起 403；固定 2s 是 47/48，
     // 自适应提速因 noteOK 反复降档反而只有 35/48。稳定性优先，不提速。
-    private static let httpThrottle = NuonuoThrottle(interval: 2.0, minInterval: 2.0, maxInterval: 2.0)
+    private static let httpThrottle = NuonuoTokenBucket()
 
     func nuonuoJSONFast(_ url: String) -> [String: Any]? {
         guard let p = nuonuoParams(url) else { return nil }
         let (invId, taxNo) = p
         guard !invId.isEmpty, !taxNo.isEmpty else { return nil }
         let th = Self.httpThrottle
-        th.waitSlot()
+        // 只传 throttle，不在外层 waitSlot —— nuonuoDetail 内部每次 POST 前已经 waitSlot，
+        // 外层再等一次会变成每条 4s（双重节流），22 条从 ~50s 拖到 99s。
         let r = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: th)
         return r.json
     }
@@ -630,7 +631,7 @@ class InvoiceFetcher {
         return nil
     }
 
-    private func nuonuoDetail(invId: String, taxNo: String, throttle: NuonuoThrottle? = nil) -> (json: [String: Any]?, reason: String?) {
+    private func nuonuoDetail(invId: String, taxNo: String, throttle: NuonuoPacing? = nil) -> (json: [String: Any]?, reason: String?) {
         // 关键：paramList 必须「双重编码」——抓包证实页面发的 body 里 ! 是 %2521。
         // 之前只用单层 %21，服务端判为参数错误/403，HTTP 通道因此被误判为限流而停用。
         // 纯 HTTP（无浏览器）实测 9/9 成功、1.1s/条，与服务器同速。
@@ -1520,7 +1521,14 @@ class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 /// 诺诺接口全局限速器：自适应调整间隔，被限流就放慢、连续成功就慢慢提速。
 /// 对应 Python 的 _nn_wait_slot / _nn_note_limit / _nn_note_ok。
-class NuonuoThrottle {
+/// 节流器统一接口：固定间隔版与令牌桶版共用
+protocol NuonuoPacing: AnyObject {
+    func waitSlot()
+    func noteLimit()
+    func noteOK()
+}
+
+class NuonuoThrottle: NuonuoPacing {
     private let lock = NSLock()
     private var interval: Double
     private var nextSlot: Double = 0
@@ -1568,6 +1576,50 @@ class NuonuoThrottle {
         interval = max(minInterval, interval * 0.95)   // 403 后更快恢复到正常速率，避免整批被拖慢
         lock.unlock()
     }
+}
+
+/// 令牌桶限流：实测诺诺接口约 29 个初始令牌 + 每 2s 补 1 个。
+/// 桶满时全速跑（22 条不等），桶空后严格 2s/个，兼顾短批速度与长批稳定。
+final class NuonuoTokenBucket: NuonuoPacing {
+    private let capacity: Double
+    private let refillRate: Double
+    private var tokens: Double
+    private var lastRefill: Date
+    private let lock = NSLock()
+
+    init(capacity: Double = 25, refillPerSec: Double = 0.5) {
+        self.capacity = capacity
+        self.refillRate = refillPerSec
+        self.tokens = capacity
+        self.lastRefill = Date()
+    }
+
+    /// 取一个令牌；不够则等待补充（不会失败）
+    func waitSlot() {
+        while true {
+            lock.lock()
+            let now = Date()
+            tokens = min(capacity, tokens + now.timeIntervalSince(lastRefill) * refillRate)
+            lastRefill = now
+            if tokens >= 1 {
+                tokens -= 1
+                lock.unlock()
+                return
+            }
+            let need = (1 - tokens) / refillRate
+            lock.unlock()
+            Thread.sleep(forTimeInterval: min(need, 2.0))
+        }
+    }
+
+    /// 撞限流：清桶并额外退避
+    func noteLimit() {
+        lock.lock()
+        tokens = 0
+        lastRefill = Date().addingTimeInterval(2)
+        lock.unlock()
+    }
+    func noteOK() {}   // 匀速补充，不额外提速
 }
 
 /// 并发下载结果的线程安全容器（避免逃逸闭包捕获可变局部变量）
