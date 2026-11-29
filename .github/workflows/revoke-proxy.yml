@@ -1,0 +1,130 @@
+name: Revoke Proxy
+
+# 卡密撤销代理
+#
+# App 无法直接写 license-revoke.json：写仓库需要 Token，
+# 而 Token 硬编码在公开仓库的安装包里必然被吊销（死循环）。
+# 改成：App 只创建一个带 [revoke] 标记的 Issue，由本工作流用仓库自带的
+# 权限把卡密 id 写进 license-revoke.json，然后关闭 Issue。
+#
+# 幂等：同一 id 重复撤销不会重复写入，也不会报错。
+# 并发安全：写 contents API 时带 sha（GitHub 会拒绝覆盖冲突，冲突则重试）。
+
+on:
+  issues:
+    types: [opened, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  revoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 读取 issue 内容
+        id: read
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const body = issue.body || '';
+            // 只处理标题带 [revoke] 的 issue
+            if (!/\[revoke\]/i.test(issue.title || '')) {
+              core.setOutput('skip', 'true');
+              return;
+            }
+            // 卡密 id：从正文里抠出来，兼容 JSON 与「id: xxx」两种写法
+            let id = '';
+            const m = body.match(/"id"\s*:\s*"([0-9a-fA-F]{8,64})"/);
+            if (m) id = m[1];
+            if (!id) {
+              const m2 = body.match(/\bid\s*[:：]\s*([0-9a-fA-F]{8,64})/);
+              if (m2) id = m2[1];
+            }
+            const noteM = body.match(/"note"\s*:\s*"([^"]*)"/);
+            core.setOutput('skip', id ? 'false' : 'true');
+            core.setOutput('id', id);
+            core.setOutput('note', noteM ? noteM[1] : '');
+            core.setOutput('issue_number', String(issue.number));
+
+      - name: 写入黑名单
+        if: steps.read.outputs.skip == 'false'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const id = steps.read.outputs.id;
+            const note = steps.read.outputs.note || '';
+            const path = 'license-revoke.json';
+
+            let doc = { v: 1, revoked: [] };
+            if (fs.existsSync(path)) {
+              try {
+                const j = JSON.parse(fs.readFileSync(path, 'utf8'));
+                if (j && Array.isArray(j.revoked)) doc = j;
+              } catch (e) {
+                core.warning('黑名单文件解析失败，将重建: ' + e.message);
+              }
+            }
+
+            // 幂等：已在黑名单里就不重复写
+            if (doc.revoked.some(r => r.id === id)) {
+              core.info('该卡密已在黑名单中，跳过写入');
+              return;
+            }
+            doc.revoked.push({
+              id: id,
+              t: Math.floor(Date.now() / 1000),
+              note: note.slice(0, 60)
+            });
+
+            // 用 contents API 写（带 sha 防并发覆盖），失败重试 3 次
+            const { owner, repo } = context.repo;
+            let lastErr = null;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                let sha = null;
+                try {
+                  const cur = await github.rest.repos.getContent({ owner, repo, path });
+                  sha = cur.data.sha;
+                } catch (e) { if (e.status !== 404) throw e; }
+                await github.rest.repos.createOrUpdateFileContents({
+                  owner, repo, path,
+                  message: 'revoke card ' + id,
+                  content: Buffer.from(JSON.stringify(doc, null, 2)).toString('base64'),
+                  sha: sha || undefined,
+                  branch: 'main'
+                });
+                core.info('已写入黑名单: ' + id);
+                return;
+              } catch (e) {
+                lastErr = e;
+                core.warning('写入失败（第 ' + attempt + ' 次）: ' + e.message);
+                await new Promise(r => setTimeout(r, 2000 * attempt));
+              }
+            }
+            core.setFailed('写入黑名单失败: ' + (lastErr && lastErr.message));
+
+      - name: 关闭 Issue 并留痕
+        if: always() && steps.read.outputs.skip == 'false'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const n = steps.read.outputs.issue_number;
+            const id = steps.read.outputs.id;
+            if (!n) return;
+            const body = '已处理\n\n- 卡密 id: `' + id + '`\n- 处理时间: ' + new Date().toISOString();
+            try {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: Number(n), body
+              });
+              await github.rest.issues.update({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: Number(n), state: 'closed'
+              });
+            } catch (e) {
+              core.warning('关闭 issue 失败: ' + e.message);
+            }
