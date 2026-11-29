@@ -706,15 +706,17 @@ body.is-busy .btn-action::after{display:none}
   const updateLinkCount = () => {
     $('linkCount').textContent = getRawUrls().length + ' 条链接';
   };
-  const updateStat = (s) => {
+  const updateStat = (s, advanceBar = true) => {
     if (!s) { updateLinkCount(); return; }
     const n = v => (v == null || isNaN(v)) ? 0 : Number(v);
     $('statTotal').textContent = n(s.total);
     $('statOk').textContent = n(s.ok);
     $('statFail').textContent = n(s.fail);
-  $('statSkip').textContent = n(s.skip);
+    $('statSkip').textContent = n(s.skip);
     $('statAmount').textContent = '¥' + n(s.amount).toFixed(2);
-    fill.style.width = (n(s.total) ? Math.round((n(s.ok)+n(s.fail))/n(s.total)*100) : 0) + '%';
+    // 处理中的实时轮询由调用方按 done/total 推进进度条（含跳过项），
+    // 这里默认仍按 ok+fail 算，供完成后一次性刷新用
+    if (advanceBar) fill.style.width = (n(s.total) ? Math.round((n(s.ok)+n(s.fail))/n(s.total)*100) : 0) + '%';
     updateLinkCount();
   };
   const tickTimer = () => { if (startTime) $('statTime').textContent = ((Date.now()-startTime)/1000).toFixed(1) + 's'; };
@@ -1766,6 +1768,7 @@ body.is-busy .btn-action::after{display:none}
       // 以前写死 20 分钟，而「单批最多 1000 条」的物理耗时超过 20 分钟，必然前端先超时。
       const budget = Math.max(20 * 60 * 1000, urls.length * 3000 + 120000);
       let lastState = '';
+      let lastDone = -1;
       while (true) {
         await sleep(1500);
         let st = null;
@@ -1779,9 +1782,21 @@ body.is-busy .btn-action::after{display:none}
             lastState = st.state;
             if (st.state === 'queued') log('⏳ 前面还有批次在处理，已排队，轮到时自动开始…', 'info');
           }
-          // 进度条：按已处理张数推进，最多 99%（剩下 1% 留给落盘/打包）
+          // 进度条 + 实时统计：每条处理完就更新成功数/失败数/跳过数/金额
           if (st.progress && st.progress.total) {
-            fill.style.width = Math.min(99, Math.round(st.progress.done / st.progress.total * 100)) + '%';
+            const done = st.progress.done | 0, total = st.progress.total | 0;
+            fill.style.width = Math.min(99, Math.round(done / total * 100)) + '%';
+            if (done !== lastDone) {
+              lastDone = done;
+              log('已处理 ' + done + '/' + total + ' 条' + (st.live ?
+                '（成功 ' + (st.live.ok|0) + ' / 失败 ' + (st.live.fail|0) +
+                ' / 跳过 ' + (st.live.skip|0) + '，金额 ¥' + Number(st.live.amount||0).toFixed(2) + '）' : ''), 'info');
+            }
+          }
+          if (st.live) {
+            updateStat({ total: st.progress?.total || 0, ok: st.live.ok|0,
+                         fail: st.live.fail|0, skip: st.live.skip|0,
+                         amount: Number(st.live.amount||0) }, false);
           }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); stopTimer(); setRunning(false); return null; }
