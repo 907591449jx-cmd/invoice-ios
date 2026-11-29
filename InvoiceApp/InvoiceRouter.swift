@@ -844,14 +844,16 @@ class InvoiceRouter {
         var nuonuoIdx: [Int] = []
         var otherIdx: [Int] = []
         for i in urls.indices {
-            if self.fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            // 按「跟随跳转后的真实来源」分组：cha.php 这类原始地址是陌生站，
+            // 实际落到诺诺源站，必须走诺诺的限速通道，否则批量会把源站打爆
+            if self.fetcher.isNuonuoSource(urls[i]) { nuonuoIdx.append(i) } else { otherIdx.append(i) }
         }
         throttle.primeForBatch(nuonuoIdx.count)
 
         // 处理一条：写结果 + 推进进度
         let handle: (Int) -> Void = { [weak self] i in
             guard let self = self else { return }
-            let isNuonuo = self.fetcher.classify(urls[i]) == "nuonuo"
+            let isNuonuo = self.fetcher.isNuonuoSource(urls[i])
             let r = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil)
             let done = recBox.put(i, self.buildRecord(idx: i + 1, rid: items[i].rid,
                                                       url: urls[i], kind: items[i].kind,
@@ -897,7 +899,7 @@ class InvoiceRouter {
         for i in failedIdx {
             if jobCancelled(jid) { break }
             Thread.sleep(forTimeInterval: 0.25)
-            let isNuonuo = self.fetcher.classify(urls[i]) == "nuonuo"
+            let isNuonuo = self.fetcher.isNuonuoSource(urls[i])
             if let rec = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil) {
                 let built = buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
                                         kind: items[i].kind, rec: rec, wanted: wanted)
@@ -979,7 +981,9 @@ class InvoiceRouter {
         var nuonuoIdx: [Int] = []
         var otherIdx: [Int] = []
         for i in urls.indices {
-            if self.fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            // 按「跟随跳转后的真实来源」分组：cha.php 这类原始地址是陌生站，
+            // 实际落到诺诺源站，必须走诺诺的限速通道，否则批量会把源站打爆
+            if self.fetcher.isNuonuoSource(urls[i]) { nuonuoIdx.append(i) } else { otherIdx.append(i) }
         }
         throttle.primeForBatch(nuonuoIdx.count)
         let box = AmountBox()
