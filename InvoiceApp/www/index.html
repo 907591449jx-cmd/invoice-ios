@@ -2131,6 +2131,7 @@ body.is-busy .btn-action::after{display:none}
       let lastState = '';
       let shownRecent = 0;   // 已输出的实时链接数
       let ended = false;     // 链接是否已全部出结果（处理结束先于后端重试）
+      let lastDone = -1, lastMoveAt = Date.now(), askedStop = false;
       while (true) {
         await sleep(1500);
         let st = null;
@@ -2148,6 +2149,14 @@ body.is-busy .btn-action::after{display:none}
           if (st.progress && st.progress.total) {
             const done = st.progress.done | 0, total = st.progress.total | 0;
             fill.style.width = Math.min(99, Math.round(done / total * 100)) + '%';
+            // 停滞守护：4 分钟没有任何新结果，主动让服务端结束本批（超时项按失败计），
+            // 避免「还剩几条」永远卡着、秒表一直跑。
+            if (done !== lastDone) { lastDone = done; lastMoveAt = Date.now(); }
+            if (!askedStop && !ended && Date.now() - lastMoveAt > 240000) {
+              askedStop = true;
+              log('⏳ 有链接长时间无响应，已请求服务端结束本批（已完成的仍可打包）…', 'warn');
+              fetch(SC('/api/process/cancel/' + encodeURIComponent(job)), { method:'POST' }).catch(() => {});
+            }
           }
           if (st.live) {
             updateStat({ total: st.progress?.total || 0, ok: st.live.ok|0,
