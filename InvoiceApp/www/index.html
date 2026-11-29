@@ -1512,10 +1512,128 @@ body.is-busy .btn-action::after{display:none}
   };
 
   // ============ 中石油昆仑：纯前端下载 + 打包（原版路径）============
+  // ===== 诺诺链接：后端浏览器渲染取文件 URL，前端下载/转图/打包 =====
+  // 后端只做「拿 JSON」这一步（App 内 WKWebView 才能带完整浏览器环境），
+  // 拿到四个文件 URL 后，下载、JPG 转换、打包全部在前端完成。
+  const fetchNuonuoInfo = async (u) => {
+    const r = await fetch(SC('/api/nuonuo/files'), {
+      method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({ url: u }).toString()
+    });
+    if (r.status === 402) { await window.__needLicense(r, await r.json().catch(()=>null)); throw new Error('需要激活'); }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || '浏览器渲染未取到发票数据');
+    return j;
+  };
+
+  // 拿到 URL 后前端下载，构造与 unpackZip 同构的 res
+  const fetchNuonuoFiles = async (u) => {
+    const info = await fetchNuonuoInfo(u);
+    const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked,
+                   ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
+    const urls = info.files || {};
+    // 取信息要 XML；要图片时 PDF 作转换源；其余按勾选
+    const dl = [];
+    if (want.pdf && urls.pdf) dl.push(['pdf', urls.pdf]);
+    if (want.xml && urls.xml) dl.push(['xml', urls.xml]);
+    if (want.ofd && urls.ofd) dl.push(['ofd', urls.ofd]);
+    if (want.jpg && urls.jpg) dl.push(['jpg', urls.jpg]);
+    else if (want.jpg && urls.pdf) dl.push(['_pdfForJpg', urls.pdf]);
+    if (urls.xml && !want.xml) dl.push(['_xmlForInfo', urls.xml]); // 需要 XML 补字段
+    const got = {};
+    await Promise.all(dl.map(async ([fmt, url]) => {
+      try { const b = await fetchZipBlob(url, 2); if (b && b.size) got[fmt] = b; }
+      catch (e) { /* 单格式失败不影响其它 */ }
+    }));
+    const res = { files:{}, xmlText:null };
+    const extOf = u2 => (String(u2).match(/\.([A-Za-z0-9]{2,5})(?:\?|$)/) || [,'bin'])[1].toLowerCase();
+    const nm = fmt => '发票.' + (got[fmt] ? extOf(dl.find(x=>x[0]===fmt)[1]) : fmt);
+    if (want.pdf && got.pdf) res.files.pdf = { blob:got.pdf, name:nm('pdf') };
+    if (want.xml && got.xml) res.files.xml = { blob:got.xml, name:nm('xml') };
+    if (want.ofd && got.ofd) res.files.ofd = { blob:got.ofd, name:nm('ofd') };
+    if (want.jpg && got.jpg) res.files.jpg = { blob:got.jpg, name:nm('jpg'), generated:false };
+    if (want.jpg && !got.jpg && got._pdfForJpg) {
+      try { res.files.jpg = { blob: await pdfToJpg(got._pdfForJpg), name:'发票图片.jpg', generated:true }; }
+      catch (e) { res.jpgError = e.message; }
+    }
+    const xmlText = (got.xml || got._xmlForInfo) ? await (got.xml || got._xmlForInfo).text() : null;
+    if (xmlText) res.xmlText = xmlText;
+    // 元数据：优先用浏览器渲染返回的 JSON（最全），XML 只补缺失字段
+    const m = info.meta || {};
+    const num = v => { const n = Number(v); return isFinite(n) && v != null ? n : null; };
+    res.amount = num(m.amount);
+    res.buyer = m.buyer && m.buyer !== 'null' ? m.buyer : null;
+    res.taxId = m.tax_id && m.tax_id !== 'null' ? m.tax_id : null;
+    res.seller = m.seller && m.seller !== 'null' ? m.seller : null;
+    res.sellerTaxId = m.seller_tax_id && m.seller_tax_id !== 'null' ? m.seller_tax_id : null;
+    res.invoiceNo = m.invoice_no && m.invoice_no !== 'null' ? String(m.invoice_no) : null;
+    res.date = m.date ? String(m.date).slice(0,10) : '';
+    if (res.xmlText) {
+      const doc = parseXML(res.xmlText);
+      if (doc) {
+        if (res.amount == null) res.amount = extractAmount(doc);
+        if (!res.buyer) res.buyer = extractBuyer(doc) || buyerFromText(res.xmlText);
+        if (!res.taxId) res.taxId = extractTaxId(doc) || taxIdFromText(res.xmlText);
+        if (!res.date) res.date = (() => { const d = doc.getElementsByTagName('IssueTime')[0]; return d ? (d.textContent||'').trim().slice(0,10) : ''; })();
+      }
+    }
+    if (!Object.keys(res.files).length) throw new Error('所选格式均未取到');
+    return res;
+  };
+
+  window.frontendNuonuoDownload = async (urls) => {
+    setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
+    log('开始处理 ' + urls.length + ' 张发票（诺诺 · 浏览器取数 + 前端下载）…', 'info'); startTimer();
+    const total = urls.length;
+    let ok = 0, fail = 0, amt = 0, done = 0;
+    updateStat({total, ok:0, fail:0, amount:0});
+    // 诺诺必须串行（浏览器渲染），后端 nuonuoJSON 内部已有 4s 冷却
+    const fetched = [];
+    for (const u of urls) {
+      if (!isRunning) { fetched.push({ err:new Error('已取消') }); continue; }
+      try { fetched.push({ res: await fetchNuonuoFiles(u) }); }
+      catch (e) { fetched.push({ err:e }); }
+      done++;
+      if (done % 5 === 0 || done === total) log('⏳ 已渲染 ' + done + '/' + total, 'info');
+    }
+    for (let i=0; i<urls.length; i++) {
+      if (!isRunning) break;
+      const u = urls[i], got = fetched[i];
+      if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] ' + got.err.message, 'err');
+                     amountCache[u] = 0; updateStat({total,ok,fail,amount:amt}); continue; }
+      const res = got.res;
+      dlFiles.push(res); ok++;
+      log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
+      const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
+      for (const k of ['pdf','xml','ofd','jpg']) {
+        if (want[k] && res.files[k]) log('    ' + k.toUpperCase() + ': ' + res.files[k].name
+          + (res.files[k].generated ? '（由 PDF 首页生成）' : ''), 'info');
+      }
+      const a = res.amount;
+      if (a != null) { amt += a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
+      else amountCache[u] = 0;
+      const key = res.buyer || '未识别购买方';
+      if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
+      const bs = buyerStats.get(key); bs.count++; bs.amount += a || 0;
+      if (res.taxId) bs.taxIds.add(res.taxId);
+      addTitlePair(key, res.taxId, a);
+      updateStat({total, ok, fail, amount:amt});
+    }
+    renderBuyerSummary(); await reportBuyerInfo();
+    totalAmt = amt;
+    btnPack.disabled = false;
+    stopTimer(); setRunning(false);
+    log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
+    return { ok, fail, amount:amt };
+  };
+
   // ===== jss 直链（xxx.pdf / .xml / .ofd）纯前端处理 =====
   // 与中石油昆仑同构：一条 base 补出 pdf/xml/ofd 三种地址，前端并发下载，
   // XML 取金额/购买方/税号，勾选图片时用 PDF 首页转 JPG。完全不经过后端。
   const isJssFile = u => /inv\.jss\.com\.cn\/fp2\//i.test(u);
+  // 诺诺：短链 或 cha.php 跳板（跳板最终落到诺诺）
+  const isNuonuoLink = u => /nnfp\.jss\.com\.cn/i.test(u) || /cha\.php/i.test(u);
   const jssBase = u => String(u).replace(/\.(pdf|xml|ofd|zip)(\?.*)?$/i, '');
 
   // 返回与 unpackZip 完全同构的 res，复用 packFrontend / 明细 / 统计
@@ -1561,6 +1679,11 @@ body.is-busy .btn-action::after{display:none}
           const d = doc.getElementsByTagName('EIid')[0] || doc.getElementsByTagName('InvoiceNumber')[0];
           return d ? (d.textContent||'').trim() : null;
         })();
+        // 明细表字段：开票日期 / 销售方 / 销售方税号
+        const txt = tag => { const d = doc.getElementsByTagName(tag)[0]; return d ? (d.textContent||'').trim() : ''; };
+        res.date = txt('IssueTime').slice(0, 10);
+        res.seller = txt('SellerName');
+        res.sellerTaxId = txt('SellerIdNum') || txt('SellerTaxNum');
       }
     }
     // 全部格式都没下到 → 抛错让上层记失败
@@ -1580,6 +1703,16 @@ body.is-busy .btn-action::after{display:none}
       return { amount: amt != null ? amt : 0,
                buyer: extractBuyer(doc) || buyerFromText(text),
                taxId: extractTaxId(doc) || taxIdFromText(text) };
+    } catch(e) { return { amount:0, buyer:null, taxId:null, error:e.message }; }
+  };
+
+  // 诺诺合计：浏览器取数（拿元数据），不再下载文件
+  const fetchNuonuoAmountOnly = async (u) => {
+    try { const info = await fetchNuonuoInfo(u); const m = info.meta || {};
+      const n = Number(m.amount);
+      return { amount: isFinite(n) ? n : 0,
+               buyer: m.buyer && m.buyer !== 'null' ? m.buyer : null,
+               taxId: m.tax_id && m.tax_id !== 'null' ? m.tax_id : null };
     } catch(e) { return { amount:0, buyer:null, taxId:null, error:e.message }; }
   };
 
@@ -1624,6 +1757,8 @@ body.is-busy .btn-action::after{display:none}
       updateStat({total, ok, fail, amount:amt});
     }
     renderBuyerSummary();
+    await reportBuyerInfo();
+    totalAmt = amt;   // 打包文件名与明细表用：金额必须在这里设置，否则导出显示 0.00
     btnPack.disabled = false;
     stopTimer(); setRunning(false);
     log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
@@ -2073,9 +2208,10 @@ body.is-busy .btn-action::after{display:none}
     const q = authItems.filter(it => it.kind === "query").length;
     const f = authItems.filter(it => it.kind === "file").length;
     log('校验：共 ' + urls.length + ' 条（查询链接 ' + q + ' / 直链 ' + f + '）', 'info');
-    if (urls.every(isKunlun)) await frontendDownload(urls);        // 昆仑：纯网页直连
-    else if (urls.every(isJssFile)) await window.frontendJssDownload(urls);  // jss 直链：前端补后缀
-    else await backendProcess();                                   // 混合/诺诺/石化/OSS：服务端
+    if (urls.every(isKunlun)) await frontendDownload(urls);                    // 昆仑：纯网页直连
+    else if (urls.every(isJssFile)) await window.frontendJssDownload(urls);    // jss 直链：前端补后缀
+    else if (urls.every(isNuonuoLink)) await window.frontendNuonuoDownload(urls); // 诺诺：浏览器取数+前端下载
+    else await backendProcess();                                               // 混合/石化/OSS：服务端
   };
   // 合计：只统计金额与购买方公司名称，不下载、不保存任何文件
   window.calculateTotal = async () => {
@@ -2172,8 +2308,26 @@ body.is-busy .btn-action::after{display:none}
         updateStat({total: urls.length, ok, fail, amount: total});
       }
     }
-    // 其它来源（诺诺/石化/OSS）：后端取 金额 + 购买方（命中缓存的不再请求）
-    const othersRest = others.filter(u => !isJssFile(u));
+    // 诺诺：浏览器取数前端拿金额（不经后端 amount 流程）
+    const nuonuoOnes = others.filter(u => !isJssFile(u) && isNuonuoLink(u));
+    if (nuonuoOnes.length) {
+      for (const u of nuonuoOnes) {
+        if (amountCache[u] != null && buyerCache[u]) continue;
+        const j = await fetchNuonuoAmountOnly(u);  // 串行：浏览器渲染
+        if (j.amount) { amountCache[u] = j.amount; total += j.amount; ok++; log('  ✓ ¥' + j.amount.toFixed(2) + '  [诺诺前端] ' + u, 'amt'); }
+        else { fail++; log('  ⚠ 未提取到金额  [诺诺前端] ' + u, 'warn'); }
+        if (j.buyer) buyerCache[u] = j.buyer;
+        if (j.taxId) taxCache[u] = j.taxId;
+        const key = j.buyer || '未识别购买方';
+        if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
+        const bs = buyerStats.get(key); bs.count++; bs.amount += j.amount || 0;
+        if (j.taxId) bs.taxIds.add(j.taxId);
+        addTitlePair(key, j.taxId, j.amount);
+        updateStat({total: urls.length, ok, fail, amount: total});
+      }
+    }
+    // 其它来源（石化/OSS）：后端取 金额 + 购买方（命中缓存的不再请求）
+    const othersRest = others.filter(u => !isJssFile(u) && !isNuonuoLink(u));
     if (othersRest.length) {
       const need = othersRest.filter(u => amountCache[u] == null || !buyerCache[u]);
       reuse += others.length - need.length;
