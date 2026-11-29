@@ -339,7 +339,7 @@ class InvoiceFetcher {
             got = d; code = (r as? HTTPURLResponse)?.statusCode ?? 0; sem.signal()
         }
         task.resume()
-        if sem.wait(timeout: .now() + 20) == .timedOut { task?.cancel(); return nil }
+        if sem.wait(timeout: .now() + 20) == .timedOut { task.cancel(); return nil }
         guard (200..<300).contains(code), let d = got, !d.isEmpty else { return nil }
         return d
     }
