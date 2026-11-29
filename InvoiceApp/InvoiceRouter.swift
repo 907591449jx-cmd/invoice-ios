@@ -977,7 +977,8 @@ class InvoiceRouter {
                     "amount": built["amount"] as? Double ?? 0,
                     "skipped": built["skipped"] as? Bool ?? false,
                     "invoice_no": built["invoice_no"] as? String ?? "",
-                    "files": (built["files"] as? [String]) ?? []
+                    "files": (built["files"] as? [String]) ?? [],
+                    "names": (built["_nameMap"] as? [String: String]) ?? [:]
                 ])
                 if recent.count > 200 { recent.removeFirst(recent.count - 200) }
                 j.live["recent"] = recent
@@ -1138,6 +1139,7 @@ class InvoiceRouter {
         for var m in saved {
             m.removeValue(forKey: "_files")
             m.removeValue(forKey: "_paths")     // 内部字段（真实落盘路径），不外泄
+            m.removeValue(forKey: "_nameMap")   // 内部字段（格式->文件名），不外泄
             m.removeValue(forKey: "_needJpg")   // 内部字段，不外泄
             publicManifest.append(m)
         }
