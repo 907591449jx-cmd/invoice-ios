@@ -1611,10 +1611,8 @@ body.is-busy .btn-action::after{display:none}
       dlFiles.push(res); ok++;
       log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
       const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
-      for (const k of ['pdf','xml','ofd','jpg']) {
-        if (want[k] && res.files[k]) log('    ' + k.toUpperCase() + ': ' + res.files[k].name
-          + (res.files[k].generated ? '（由 PDF 首页生成）' : ''), 'info');
-      }
+      const gotFmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
+      if (gotFmts.length) log('    格式：' + gotFmts.join('、'), 'info');
       const a = res.amount;
       if (a != null) { amt += a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
       else amountCache[u] = 0;
@@ -1746,10 +1744,8 @@ body.is-busy .btn-action::after{display:none}
       }
       dlFiles.push(res); ok++;
       log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
-      for (const k of ['pdf','xml','ofd','jpg']) {
-        if (want[k] && res.files[k]) log('    ' + k.toUpperCase() + ': ' + res.files[k].name
-          + (res.files[k].generated ? '（由 PDF 首页生成）' : ''), 'info');
-      }
+      const gotFmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
+      if (gotFmts.length) log('    格式：' + gotFmts.join('、'), 'info');
       const a = res.amount;
       if (a != null) { amt += a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
       else amountCache[u] = 0;
@@ -1805,11 +1801,8 @@ body.is-busy .btn-action::after{display:none}
           amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue;
         }
         dlFiles.push(res); ok++;
-        if (want.pdf && res.files.pdf) log('    PDF: ' + res.files.pdf.name, 'info'); else if (want.pdf) log('    未找到PDF', 'warn');
-        if (want.xml && res.files.xml) log('    XML: ' + res.files.xml.name, 'info'); else if (want.xml) log('    未找到XML', 'warn');
-        if (want.ofd && res.files.ofd) log('    OFD: ' + res.files.ofd.name, 'info'); else if (want.ofd) log('    未找到OFD', 'warn');
-        if (want.jpg && res.files.jpg) log('    图片: ' + res.files.jpg.name + (res.files.jpg.generated ? '（由 PDF 首页生成）' : ''), 'info');
-        else if (want.jpg) log('    未找到图片' + (res.jpgError ? '（生成失败: ' + res.jpgError + '）' : ''), 'warn');
+        const gotFmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
+        if (gotFmts.length) log('    格式：' + gotFmts.join('、'), 'info');
         if (res.xmlText) {
           const doc = parseXML(res.xmlText);
           a = extractAmount(doc);
@@ -2106,7 +2099,7 @@ body.is-busy .btn-action::after{display:none}
       const amt = (m.amount != null && m.amount !== '') ? ' ¥' + Number(m.amount).toFixed(2) : '';
       const miss = (m.missing && m.missing.length) ? '（未提供 ' + m.missing.join('/') + '）' : '';
       log('  ✓ #' + seq + ' ' + (m.kind ? '[' + (m.kind === 'query' ? '查询' : '直链') + '] ' : '') + '[' + m.source + '] ' + (m.invoice_no||'') + amt + ' ' + (m.buyer||m.seller||'') + miss, 'ok');
-      if (m.files && m.files.length) log('    ' + m.files.join('  '), 'info');
+      if (m.files && m.files.length) log('    格式：' + m.files.join('、'), 'info');
       const key = m.buyer || m.seller || '未识别购买方';
       if (!buyerStats.has(key)) buyerStats.set(key, { taxIds: new Set(), count:0, amount:0 });
       const bs = buyerStats.get(key); bs.count++;
