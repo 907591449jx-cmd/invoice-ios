@@ -2305,6 +2305,7 @@ body.is-busy .btn-action::after{display:none}
   // 合计：只统计金额与购买方公司名称，不下载、不保存任何文件
   window.calculateTotal = async () => {
     ping();
+    try {
     organizeUrls();                        // 先整理发票链接（去重/去杂）
     // 用后端权威清单（与金额接口的 key 同源，避免金额查不到）
     const rawText = urlList.value;
@@ -2450,9 +2451,15 @@ body.is-busy .btn-action::after{display:none}
     stopTimer();
     // 顺序：购买方明细 → 分文件夹提示 → 抬头提醒 → 最后一行才是总结，
     // 日志滚到底时第一眼看到的就是总金额（便于预览）
-    await reportBuyerInfo();
+    reportBuyerInfo();   // 抬头对比异步，不挡收尾
     log('✅ 统计完成，总金额 ¥' + total.toFixed(2) + '（仅统计，未下载文件）', 'ok');
     $('statAmount').scrollIntoView({behavior:'smooth'});
+    } catch (e) {
+      log('统计出错：' + (e && e.message ? e.message : e), 'err');
+    } finally {
+      stopTimer();              // 幂等：任何异常/卡住都保证停表
+      setRunning(false);
+    }
   };
   window.packAndDownload = async () => {
     if (token) {  // 后端打包
