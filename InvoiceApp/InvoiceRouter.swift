@@ -700,6 +700,13 @@ class InvoiceRouter {
             out["files"] = []
             return out
         }
+        // 解析器给的真实原因优先（网络超时 / 404 / 源站拒绝 / 压缩包损坏 …）
+        if let why = r.error, !why.isEmpty {
+            out["error"] = why
+            out["files"] = []
+            out["source"] = r.source
+            return out
+        }
         for (k, v) in r.meta {
             if v is NSNull { continue }
             out[k] = v
@@ -724,9 +731,14 @@ class InvoiceRouter {
         }
         out["_files"] = dl.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
         out["_needJpg"] = needJpg
-        // 一个所选格式都没有、也不能转图 → 判失败，避免「没文件的票」算成功
+        // 部分格式缺失：记下来告诉用户（前端会显示「未提供 XX」）
+        let missingFmts = wanted.subtracting(Set(kept.map { norm($0.fmt) })).sorted()
+        if !missingFmts.isEmpty { out["missing"] = missingFmts }
+        // 一个所选格式都没有、也不能转图 → 判失败，避免「没文件的票」算成功。
+        // 注意：解析阶段完全没拿到文件的情况已在上面用 rec.error 拦掉，
+        // 走到这里的都是「拿到了文件但用户没勾这种格式」，属于来源能力问题。
         if kept.isEmpty && !needJpg && (out["error"] as? String ?? "").isEmpty {
-            out["error"] = "所选格式该来源未提供"
+            out["error"] = FetchError.formatUnsupported
         }
         return out
     }
@@ -840,32 +852,58 @@ class InvoiceRouter {
         let throttle = NuonuoThrottle()
         let recBox = RecordBox(count: total)
 
-        // 诺诺源站限流敏感：单独 2 路并发 + 全局限速；其余来源 6 路并发
-        var nuonuoIdx: [Int] = []
-        var otherIdx: [Int] = []
+        // 先把要跳过的条目（重复链接 / 格式异常）直接落结果：
+        // 它们不发任何网络请求，也不该混进「失败」里
         for i in urls.indices {
-            // 按「跟随跳转后的真实来源」分组：cha.php 这类原始地址是陌生站，
-            // 实际落到诺诺源站，必须走诺诺的限速通道，否则批量会把源站打爆
-            if self.fetcher.isNuonuoSource(urls[i]) { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            guard let why = items[i].skip else { continue }
+            recBox.put(i, ["url": urls[i], "rid": items[i].rid, "idx": i + 1,
+                           "kind": items[i].kind, "error": "", "skipped": true,
+                           "skip_reason": why, "files": []])
         }
-        throttle.primeForBatch(nuonuoIdx.count)
+
+        // 统一并发池：所有待处理条目一起跑，探测与解析重叠执行。
+        //
+        // 原来分两阶段（先串行探测来源分组，再分两批并发解析）有两个问题：
+        //   - 分组阶段的探测是串行网络请求，72 条查询链接要先串行探 72 次
+        //   - 非诺诺组跑完才开始诺诺组，总时长是两者之和
+        // 现在每条在池内自己判断来源，诺诺源站在池内另用一把 2 路信号量 +
+        // 限速器约束，不打爆源站；总时长约为 max(非诺诺, 诺诺)。
+        let nuonuoSem = DispatchSemaphore(value: 2)   // 诺诺专用：最多 2 路同时
+        let throttle = NuonuoThrottle()
+        // 批内诺诺条数：先按「原始 classify」估个值用于起步速率，
+        // 精确值在探测后才知道，这里取个上界保证起步不会太快
+        let nuonuoGuess = urls.indices.filter { self.fetcher.classify(urls[$0]) == "nuonuo" }.count
+        throttle.primeForBatch(nuonuoGuess)
 
         // 处理一条：写结果 + 推进进度
         let handle: (Int) -> Void = { [weak self] i in
             guard let self = self else { return }
+            // 跳过项已在分组前落好结果，不走这里
+            if items[i].skip != nil { return }
+            // 探测真实来源：cha.php 这类原始地址是陌生站，跟完才是诺诺，
+            // 不看真实来源就会按「非诺诺」跑 6 路并发把源站打爆
             let isNuonuo = self.fetcher.isNuonuoSource(urls[i])
-            let r = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil)
+            let r: InvoiceRecord?
+            if isNuonuo {
+                // 诺诺：单独限 2 路 + 全局限速
+                nuonuoSem.wait()
+                defer { nuonuoSem.signal() }
+                r = self.fetcher.resolve(url: urls[i], throttle: throttle, wanted: wanted)
+            } else {
+                r = self.fetcher.resolve(url: urls[i], throttle: nil, wanted: wanted)
+            }
             let done = recBox.put(i, self.buildRecord(idx: i + 1, rid: items[i].rid,
                                                       url: urls[i], kind: items[i].kind,
                                                       rec: r, wanted: wanted))
             self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
         }
 
-        // 1) 非诺诺来源：6 路并发（对石化/直链足够快，又不触发站点限流）
-        if !otherIdx.isEmpty {
+        // 统一并发池：6 路（对石化/直链足够快，又不触发站点限流）
+        let pending = urls.indices.filter { items[$0].skip == nil }
+        if !pending.isEmpty {
             let sem = DispatchSemaphore(value: 6)
             let grp = DispatchGroup()
-            for i in otherIdx {
+            for i in pending {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
@@ -877,34 +915,49 @@ class InvoiceRouter {
             grp.wait()
         }
 
-        // 2) 诺诺：2 路并发 + 全局限速（限速器内部会 sleep，天然控速）
-        if !nuonuoIdx.isEmpty {
-            let sem = DispatchSemaphore(value: 2)
-            let grp = DispatchGroup()
-            for i in nuonuoIdx {
-                sem.wait(); grp.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    defer { sem.signal(); grp.leave() }
-                    if !self.jobCancelled(jid) { handle(i) }
-                }
-            }
-            grp.wait()
-        }
-
         // 3) 失败项重试（网络抖动/瞬时限流多数能救回）
         let failedIdx = (0..<total).filter { i in
+            // 跳过的条目不进重试（重试也没意义，它本来就没发过请求）
+            if items[i].skip != nil { return false }
             guard let r = recBox.get(i) else { return true }
             return !(r["error"] as? String ?? "").isEmpty
         }
-        for i in failedIdx {
-            if jobCancelled(jid) { break }
-            Thread.sleep(forTimeInterval: 0.25)
-            let isNuonuo = self.fetcher.isNuonuoSource(urls[i])
-            if let rec = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil) {
-                let built = buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
-                                        kind: items[i].kind, rec: rec, wanted: wanted)
-                if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
+        // 只重试「可能恢复」的失败：链接失效/无权/来源不支持这类重试也没用，
+        // 白白多发一轮请求，还拖慢整批
+        func retryable(_ reason: String) -> Bool {
+            if reason.hasPrefix(FetchError.notFound) { return false }
+            if reason.hasPrefix(FetchError.forbidden) { return false }
+            if reason.hasPrefix(FetchError.formatUnsupported) { return false }
+            if reason.hasPrefix(FetchError.invalidURL) { return false }
+            if reason.hasPrefix(FetchError.business) { return false }
+            if reason.hasPrefix(FetchError.duplicate) { return false }
+            return true
+        }
+        let retryList = failedIdx.filter { i in
+            guard let rec = recBox.get(i) else { return true }
+            let why = rec["error"] as? String ?? ""
+            return retryable(why)
+        }
+        if !retryList.isEmpty {
+            // 重试也并发（原来串行 + 每条 0.25s sleep，失败多时尾部极慢）
+            let sem = DispatchSemaphore(value: 4)
+            let grp = DispatchGroup()
+            for i in retryList {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if self.jobCancelled(jid) { return }
+                    let isNuonuo = self.fetcher.isNuonuoSource(urls[i])
+                    let rec = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil,
+                                                   wanted: wanted)
+                    if let rec = rec {
+                        let built = self.buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
+                                                    kind: items[i].kind, rec: rec, wanted: wanted)
+                        if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
+                    }
+                }
             }
+            grp.wait()
         }
         var records: [[String: Any]?] = []
         for i in 0..<total { records.append(recBox.get(i)) }
@@ -915,7 +968,7 @@ class InvoiceRouter {
             if let r = records[i] {
                 manifest.append(r)
             } else {
-                let why = jobCancelled(jid) ? "已取消" : "未处理"
+                let why = jobCancelled(jid) ? FetchError.cancelled : FetchError.unprocessed
                 manifest.append(["url": urls[i], "rid": items[i].rid, "idx": i + 1,
                                  "kind": items[i].kind, "error": why, "files": []])
             }
@@ -936,9 +989,15 @@ class InvoiceRouter {
         var publicManifest: [[String: Any]] = []
         for var m in saved {
             m.removeValue(forKey: "_files")
+            m.removeValue(forKey: "_needJpg")   // 内部字段，不外泄
             publicManifest.append(m)
         }
-        let ok = publicManifest.filter { ($0["error"] as? String ?? "").isEmpty }.count
+        // 汇总分三类：成功 / 失败 / 跳过（重复、格式异常、取消）
+        let skipped = publicManifest.filter { ($0["skipped"] as? Bool) == true }.count
+        let ok = publicManifest.filter {
+            ($0["skipped"] as? Bool) != true && ($0["error"] as? String ?? "").isEmpty
+        }.count
+        let fail = publicManifest.count - ok - skipped
         let amount: Double = publicManifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
         let zipPath = work.appendingPathComponent(token + ".zip")
         if let data = packed, (try? data.write(to: zipPath)) != nil {
@@ -948,7 +1007,9 @@ class InvoiceRouter {
         updateJob(jid) { j in
             j.state = "done"
             j.result = ["token": token,
-                        "summary": ["total": publicManifest.count, "ok": ok, "fail": publicManifest.count - ok, "amount": amount],
+                        "summary": ["total": publicManifest.count, "ok": ok, "fail": fail,
+                                    "skip": skipped, "amount": amount],
+                        "cancelled": jobCancelled(jid),
                         "manifest": publicManifest,
                         "timings": ["total_s": 0]]
         }
@@ -977,44 +1038,36 @@ class InvoiceRouter {
 
         // 不再有预探测阶段：查询页由 fetcher.followToFinal 在解析时手机端直接跟随 302。
         // 也不设阶段硬顶超时 —— 每条链接都要有结果（金额或失败），不出现幽灵项。
+        // 统一并发池（与 runProcess 同一套思路）：
+        // 探测与解析重叠执行，不再先串行探测分组、再分两批跑
         let throttle = NuonuoThrottle()
-        var nuonuoIdx: [Int] = []
-        var otherIdx: [Int] = []
-        for i in urls.indices {
-            // 按「跟随跳转后的真实来源」分组：cha.php 这类原始地址是陌生站，
-            // 实际落到诺诺源站，必须走诺诺的限速通道，否则批量会把源站打爆
-            if self.fetcher.isNuonuoSource(urls[i]) { nuonuoIdx.append(i) } else { otherIdx.append(i) }
-        }
-        throttle.primeForBatch(nuonuoIdx.count)
+        let nuonuoSem = DispatchSemaphore(value: 2)   // 诺诺专用：最多 2 路同时
+        let nuonuoGuess = urls.indices.filter { self.fetcher.classify(urls[$0]) == "nuonuo" }.count
+        throttle.primeForBatch(nuonuoGuess)
         let box = AmountBox()
 
         let handle: (Int) -> Void = { [weak self] i in
             guard let self = self else { return }
-            let isNN = self.fetcher.classify(urls[i]) == "nuonuo"
-            let r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil)
+            // 探测真实来源：cha.php 这类原始地址是陌生站，跟完才是诺诺
+            let isNN = self.fetcher.isNuonuoSource(urls[i])
+            let r: InvoiceRecord?
+            if isNN {
+                nuonuoSem.wait()
+                defer { nuonuoSem.signal() }
+                r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: throttle)
+            } else {
+                r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: nil)
+            }
             let done = box.put(items[i].rid, r)
             self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
         }
 
-        // 1) 非诺诺来源：4 路并发（比下载少，避免与下载流程叠加打满源站）
-        if !otherIdx.isEmpty {
+        // 4 路并发（比下载少，避免与下载流程叠加打满源站）
+        let pending = urls.indices.filter { items[$0].skip == nil }
+        if !pending.isEmpty {
             let sem = DispatchSemaphore(value: 4)
             let grp = DispatchGroup()
-            for i in otherIdx {
-                sem.wait(); grp.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    defer { sem.signal(); grp.leave() }
-                    if !self.jobCancelled(jid) { handle(i) }
-                }
-            }
-            grp.wait()
-        }
-
-        // 2) 诺诺：2 路并发 + 全局限速（这是之前合计失败的根因：没限速被源站拦）
-        if !nuonuoIdx.isEmpty {
-            let sem = DispatchSemaphore(value: 2)
-            let grp = DispatchGroup()
-            for i in nuonuoIdx {
+            for i in pending {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
@@ -1025,15 +1078,28 @@ class InvoiceRouter {
         }
 
         // 3) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
-        let missing = (0..<total).filter { box.amount(of: items[$0].rid) == nil }
-        for i in missing {
-            if jobCancelled(jid) { break }
-            Thread.sleep(forTimeInterval: 0.25)
-            let isNN = self.fetcher.classify(urls[i]) == "nuonuo"
-            if let r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil),
-               (r.meta["amount"] as? Double) != nil {
-                _ = box.put(items[i].rid, r)
+        let missing = (0..<total).filter { i in
+            if items[i].skip != nil { return false }
+            return box.amount(of: items[i].rid) == nil
+        }
+        if !missing.isEmpty {
+            // 补漏也并发（原来串行 + 每条 0.25s sleep，失败多时尾部极慢）
+            let sem = DispatchSemaphore(value: 2)
+            let grp = DispatchGroup()
+            for i in missing {
+                sem.wait(); grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { sem.signal(); grp.leave() }
+                    if self.jobCancelled(jid) { return }
+                    let isNN = self.fetcher.isNuonuoSource(urls[i])
+                    if let r = self.fetcher.resolve(url: urls[i], metaOnly: true,
+                                                    throttle: isNN ? throttle : nil),
+                       (r.meta["amount"] as? Double) != nil {
+                        _ = box.put(items[i].rid, r)
+                    }
+                }
             }
+            grp.wait()
         }
 
         let snap = box.snapshot()
@@ -1319,7 +1385,8 @@ class InvoiceRouter {
     private func addToLibrary(_ token: String, manifest: [[String: Any]], owner: String) {
         var lib = readJSON(libraryFile) ?? [:]
         var items = lib["items"] as? [[String: Any]] ?? []
-        let amount = manifest.compactMap { ($0["meta"] as? [String: Any])?["amount"] as? Double }.reduce(0, +)
+        // manifest 是扁平结构，amount 在顶层；原来读 ["meta"]["amount"] 恒为 nil，金额永远是 0
+        let amount = manifest.compactMap { $0["amount"] as? Double }.reduce(0, +)
         items.insert(["token": token, "owner": owner, "count": manifest.count, "amount": amount,
                       "date": nowMS()], at: 0)
         if items.count > 200 { items = Array(items.prefix(200)) }
