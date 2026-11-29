@@ -692,8 +692,9 @@ class InvoiceRouter {
 
 
     /// 把取数结果转成前端要的扁平记录
-    private func buildRecord(idx: Int, url: String, rec: InvoiceRecord?, wanted: Set<String>) -> [String: Any] {
-        var out: [String: Any] = ["url": url, "idx": idx, "error": ""]
+    /// rid 是前后端唯一的关联键（不再用 URL 字符串当 key，避免两侧提取不一致导致错配）
+    private func buildRecord(idx: Int, rid: String, url: String, kind: String, rec: InvoiceRecord?, wanted: Set<String>) -> [String: Any] {
+        var out: [String: Any] = ["url": url, "rid": rid, "idx": idx, "kind": kind, "error": ""]
         guard let r = rec else {
             out["error"] = "取数失败"
             out["files"] = []
@@ -765,21 +766,34 @@ class InvoiceRouter {
         return out
     }
 
+    /// 批量校验：解析输入并报告每条链接的类型与可用性
+    /// 后端唯一权威解析（前端不再自己提取），返回逐条明细，前端据此做预检提示
     private func classifyAPI(_ req: HTTPReq) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
-        let urls = fetcher.extractLinks(raw)
+        let items = fetcher.parseItems(raw)
         var types: [String: Int] = [:]
-        for u in urls {
-            let t = fetcher.classify(u)
+        var query = 0
+        var file = 0
+        var details: [[String: Any]] = []
+        for it in items {
+            let t = fetcher.classify(it.url)
             types[t] = (types[t] ?? 0) + 1
+            if it.kind == "query" { query += 1 } else { file += 1 }
+            details.append(["rid": it.rid, "idx": it.idx, "url": it.url,
+                            "kind": it.kind, "source": t])
         }
-        return .json(["count": urls.count, "types": types])
+        return .json(["count": items.count, "types": types,
+                      "query_count": query, "file_count": file,
+                      "items": details])
     }
 
     private func processAPI(_ req: HTTPReq, email: String) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
-        let urls = fetcher.extractLinks(raw)
-        guard !urls.isEmpty else { return .json(["error": "没有提供链接"], status: 400) }
+        // 后端是唯一解析权威：前端不再自己提取 URL，避免两侧正则不一致
+        // 导致「同段输入 → 两份 URL 列表」，进而金额查表 MISS、条数对不上
+        let items = fetcher.parseItems(raw)
+        guard !items.isEmpty else { return .json(["error": "没有提供链接"], status: 400) }
+        let urls = items.map { $0.url }
         // 前端勾选的格式：pdf / xml / ofd / jpg，多值提交；没传就默认前三种
         let picked = Set(formValues(req, "formats").map { $0.lowercased() })
         let wanted = picked.isEmpty ? Set(["pdf", "xml", "ofd"]) : picked
@@ -803,97 +817,90 @@ class InvoiceRouter {
         jobs[jid] = Job(kind: "process", owner: email, state: "queued", created: nowMS())
         jobLock.unlock()
         DispatchQueue.global(qos: .userInitiated).async {
-            self.runProcess(jid: jid, urls: urls, wanted: wanted, byBuyer: byBuyer, email: email)
+            self.runProcess(jid: jid, items: items, wanted: wanted, byBuyer: byBuyer, email: email)
         }
-        return .json(["job": jid])
+        // 把权威清单回给前端：前端按 rid 对齐，不再自己猜有几条
+        return .json(["job": jid,
+                      "items": items.map { ["rid": $0.rid, "idx": $0.idx, "url": $0.url, "kind": $0.kind] }])
     }
 
-    private func runProcess(jid: String, urls: [String], wanted: Set<String>, byBuyer: Bool, email: String) {
+    private func runProcess(jid: String, items: [LinkItem], wanted: Set<String>, byBuyer: Bool, email: String) {
         updateJob(jid) { $0.state = "running" }
         let token = randomHex(10)
         let out = work.appendingPathComponent(token, isDirectory: true)
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let urls = items.map { $0.url }
         let total = urls.count
 
-        // 提速策略（对齐 Python 版）：预探测跳板并发、非诺诺来源 6 路并发、
-        // 诺诺单独 2 路并发 + 全局限速（1.4s 自适应），避免被源站限流。
-        let urlBox = URLBox(urls)
-        // 等待上限按条数估算：固定 30s 会把 40 张诺诺的正常批次截断成「已取消」
-        let stageTimeout = max(30, total * 3) + 60
+        // 每条链接独立处理：不再分「预探测 / 并发解析」两阶段。
+        // 原来预探测阶段有 30s 硬顶（cha.php 每条要 15~20s），大批量时大部分
+        // 链接在探测完成前就被跳过 -> 整批漏项；grp.wait 超时也不检查返回值，
+        // 静默截断。现在：查询页由 fetcher.followToFinal 在解析时手机端直接
+        // 跟随 302，每条自己跑完，成功或失败都产出结果。
+        let throttle = NuonuoThrottle()
+        let recBox = RecordBox(count: total)
 
-        // 1) 预探测跳板链接（cha.php 这类），并发 12 路
-        let probeIdx = urls.indices.filter { fetcher.needsProbe(urls[$0]) }
-        if !probeIdx.isEmpty {
-            let sem = DispatchSemaphore(value: 12)
-            let grp = DispatchGroup()
-            for i in probeIdx {
-                sem.wait(); grp.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    defer { sem.signal(); grp.leave() }
-                    if let real = self.fetcher.probeRedirect(urls[i]) { urlBox.set(i, real) }
-                }
-            }
-            _ = grp.wait(timeout: .now() + .seconds(min(30, stageTimeout)))
-        }
-
-        // 2) 分组：诺诺单独限速，其他来源并发
+        // 诺诺源站限流敏感：单独 2 路并发 + 全局限速；其余来源 6 路并发
         var nuonuoIdx: [Int] = []
         var otherIdx: [Int] = []
         for i in urls.indices {
-            if fetcher.classify(urlBox.get(i)) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            if fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
         }
-        let throttle = NuonuoThrottle()
         throttle.primeForBatch(nuonuoIdx.count)
-        let recBox = RecordBox(count: total)
 
-        // 3) 非诺诺来源：6 路并发（对石化/直链足够快，又不触发站点限流）
+        // 处理一条：写结果 + 推进进度
+        let handle: (Int) -> Void = { i in
+            let isNuonuo = fetcher.classify(urls[i]) == "nuonuo"
+            let r = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil)
+            let done = recBox.put(i, self.buildRecord(idx: i + 1, rid: items[i].rid,
+                                                      url: urls[i], kind: items[i].kind,
+                                                      rec: r, wanted: wanted))
+            self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+        }
+
+        // 1) 非诺诺来源：6 路并发（对石化/直链足够快，又不触发站点限流）
         if !otherIdx.isEmpty {
             let sem = DispatchSemaphore(value: 6)
             let grp = DispatchGroup()
             for i in otherIdx {
-                if jobCancelled(jid) { break }
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
-                    let r = self.fetcher.resolve(url: urlBox.get(i))
-                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r, wanted: wanted))
-                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                    // 取消后不再接新任务，但已在跑的会跑完（保证结果完整）
+                    if !self.jobCancelled(jid) { handle(i) }
                 }
             }
-            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
+            // 等所有 worker 真正跑完，不设硬顶超时 —— 每条都要有结果
+            grp.wait()
         }
 
-        // 4) 诺诺：2 路并发 + 全局限速（限速器内部会 sleep，天然控速）
+        // 2) 诺诺：2 路并发 + 全局限速（限速器内部会 sleep，天然控速）
         if !nuonuoIdx.isEmpty {
             let sem = DispatchSemaphore(value: 2)
             let grp = DispatchGroup()
             for i in nuonuoIdx {
-                if jobCancelled(jid) { break }
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
-                    let r = self.fetcher.resolve(url: urlBox.get(i), throttle: throttle)
-                    let done = recBox.put(i, self.buildRecord(idx: i + 1, url: urls[i], rec: r, wanted: wanted))
-                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                    if !self.jobCancelled(jid) { handle(i) }
                 }
             }
-            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
+            grp.wait()
         }
 
-        // 5) 首轮失败的重试一次（网络抖动/瞬时限流多数能救回）
+        // 3) 失败项重试（网络抖动/瞬时限流多数能救回）
         let failedIdx = (0..<total).filter { i in
             guard let r = recBox.get(i) else { return true }
             return !(r["error"] as? String ?? "").isEmpty
         }
-        if !failedIdx.isEmpty && !jobCancelled(jid) {
-            for i in failedIdx {
-                if jobCancelled(jid) { break }
-                Thread.sleep(forTimeInterval: 0.25)
-                let isNuonuo = fetcher.classify(urlBox.get(i)) == "nuonuo"
-                if let rec = fetcher.resolve(url: urlBox.get(i), throttle: isNuonuo ? throttle : nil) {
-                    let built = buildRecord(idx: i + 1, url: urls[i], rec: rec, wanted: wanted)
-                    if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
-                }
+        for i in failedIdx {
+            if jobCancelled(jid) { break }
+            Thread.sleep(forTimeInterval: 0.25)
+            let isNuonuo = fetcher.classify(urls[i]) == "nuonuo"
+            if let rec = fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil) {
+                let built = buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
+                                        kind: items[i].kind, rec: rec, wanted: wanted)
+                if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
             }
         }
         var records: [[String: Any]?] = []
@@ -905,8 +912,9 @@ class InvoiceRouter {
             if let r = records[i] {
                 manifest.append(r)
             } else {
-                let why = jobCancelled(jid) ? "已取消" : "处理超时未完成"
-                manifest.append(["url": urls[i], "idx": i + 1, "error": why, "files": []])
+                let why = jobCancelled(jid) ? "已取消" : "未处理"
+                manifest.append(["url": urls[i], "rid": items[i].rid, "idx": i + 1,
+                                 "kind": items[i].kind, "error": why, "files": []])
             }
         }
         // 落盘 + 打包：序号必须在下盘前算好，否则文件名用的是数组下标（含失败项）会和列表错位
@@ -945,100 +953,98 @@ class InvoiceRouter {
 
     private func amountAPI(_ req: HTTPReq, email: String) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
-        let urls = fetcher.extractLinks(raw)
-        if urls.isEmpty { return .json(["amounts": [:], "buyers": [:], "tax_ids": [:]]) }
+        // 与 process 一样：后端唯一权威解析，rid 做前后端关联键
+        let items = fetcher.parseItems(raw)
+        if items.isEmpty { return .json(["amounts": [:], "buyers": [:], "tax_ids": [:]]) }
         let jid = randomHex(12)
         jobLock.lock()
         jobs[jid] = Job(kind: "amount", owner: email, state: "queued", created: nowMS())
         jobLock.unlock()
         DispatchQueue.global(qos: .userInitiated).async {
-            self.runAmount(jid: jid, urls: urls)
+            self.runAmount(jid: jid, items: items)
         }
-        return .json(["job": jid])
+        return .json(["job": jid,
+                      "items": items.map { ["rid": $0.rid, "idx": $0.idx, "url": $0.url, "kind": $0.kind] }])
     }
 
-    private func runAmount(jid: String, urls: [String]) {
+    private func runAmount(jid: String, items: [LinkItem]) {
         updateJob(jid) { $0.state = "running" }
+        let urls = items.map { $0.url }
         let total = urls.count
-        let urlBox = URLBox(urls)
-        // 阶段等待上限按条数估算，避免固定 30s 把正常批次截断成「已取消」
-        let stageTimeout = max(30, total * 3) + 60
 
-        // 1) 跳板预探测（10 路并发）：把 cha.php 这类链接先解成真实地址
-        let probeIdx = urls.indices.filter { fetcher.needsProbe(urls[$0]) }
-        if !probeIdx.isEmpty {
-            let sem = DispatchSemaphore(value: 10)
-            let grp = DispatchGroup()
-            for i in probeIdx {
-                sem.wait(); grp.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    defer { sem.signal(); grp.leave() }
-                    if let real = self.fetcher.probeRedirect(urls[i]) { urlBox.set(i, real) }
-                }
-            }
-            _ = grp.wait(timeout: .now() + .seconds(min(60, stageTimeout)))
-        }
-
-        // 2) 分组：诺诺单独限速，其余并发；并发度比下载流程更保守（合计只取元数据）
+        // 不再有预探测阶段：查询页由 fetcher.followToFinal 在解析时手机端直接跟随 302。
+        // 也不设阶段硬顶超时 —— 每条链接都要有结果（金额或失败），不出现幽灵项。
+        let throttle = NuonuoThrottle()
         var nuonuoIdx: [Int] = []
         var otherIdx: [Int] = []
         for i in urls.indices {
-            if fetcher.classify(urlBox.get(i)) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
+            if fetcher.classify(urls[i]) == "nuonuo" { nuonuoIdx.append(i) } else { otherIdx.append(i) }
         }
-        let throttle = NuonuoThrottle()
         throttle.primeForBatch(nuonuoIdx.count)
         let box = AmountBox()
 
-        // 3) 非诺诺来源：4 路并发（比下载少，避免与下载流程叠加打满源站）
+        let handle: (Int) -> Void = { i in
+            let isNN = fetcher.classify(urls[i]) == "nuonuo"
+            let r = self.fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil)
+            let done = box.put(items[i].rid, r)
+            self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+        }
+
+        // 1) 非诺诺来源：4 路并发（比下载少，避免与下载流程叠加打满源站）
         if !otherIdx.isEmpty {
             let sem = DispatchSemaphore(value: 4)
             let grp = DispatchGroup()
             for i in otherIdx {
-                if jobCancelled(jid) { break }
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
-                    let r = self.fetcher.resolve(url: urlBox.get(i), metaOnly: true)
-                    let done = box.put(urls[i], r)
-                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                    if !self.jobCancelled(jid) { handle(i) }
                 }
             }
-            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
+            grp.wait()
         }
 
-        // 4) 诺诺：2 路并发 + 全局限速（这是之前合计失败的根因：没限速被源站拦）
+        // 2) 诺诺：2 路并发 + 全局限速（这是之前合计失败的根因：没限速被源站拦）
         if !nuonuoIdx.isEmpty {
             let sem = DispatchSemaphore(value: 2)
             let grp = DispatchGroup()
             for i in nuonuoIdx {
-                if jobCancelled(jid) { break }
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
-                    let r = self.fetcher.resolve(url: urlBox.get(i), metaOnly: true, throttle: throttle)
-                    let done = box.put(urls[i], r)
-                    self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+                    if !self.jobCancelled(jid) { handle(i) }
                 }
             }
-            _ = grp.wait(timeout: .now() + .seconds(stageTimeout))
+            grp.wait()
         }
 
-        // 5) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
-        let missing = (0..<total).filter { box.amount(of: urls[$0]) == nil }
+        // 3) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
+        let missing = (0..<total).filter { box.amount(of: items[$0].rid) == nil }
         for i in missing {
             if jobCancelled(jid) { break }
             Thread.sleep(forTimeInterval: 0.25)
-            let isNN = fetcher.classify(urlBox.get(i)) == "nuonuo"
-            if let r = fetcher.resolve(url: urlBox.get(i), metaOnly: true, throttle: isNN ? throttle : nil),
+            let isNN = fetcher.classify(urls[i]) == "nuonuo"
+            if let r = fetcher.resolve(url: urls[i], metaOnly: true, throttle: isNN ? throttle : nil),
                (r.meta["amount"] as? Double) != nil {
-                _ = box.put(urls[i], r)
+                _ = box.put(items[i].rid, r)
             }
         }
 
         let snap = box.snapshot()
+        // 同时按 rid 和 url 输出两种 key：前端用 url 查（与权威清单同源），
+        // 内部重试用 rid —— 两种 key 都指向同一份数据，不会再出现查不到金额。
+        var amountsOut = snap.amounts
+        var buyersOut = snap.buyers
+        var taxOut = snap.taxIds
+        for it in items {
+            if let v = snap.amounts[it.rid] { amountsOut[it.url] = v }
+            if let v = snap.buyers[it.rid] { buyersOut[it.url] = v }
+            if let v = snap.taxIds[it.rid] { taxOut[it.url] = v }
+        }
         updateJob(jid) {
             $0.state = "done"
-            $0.result = ["amounts": snap.amounts, "buyers": snap.buyers, "tax_ids": snap.taxIds]
+            $0.result = ["amounts": amountsOut, "buyers": buyersOut, "tax_ids": taxOut,
+                         "items": items.map { ["rid": $0.rid, "idx": $0.idx, "url": $0.url] }]
         }
     }
 
@@ -1371,14 +1377,6 @@ class InvoiceRouter {
 }
 
 /// 并发场景下的 URL 列表容器（引用类型，避免逃逸闭包捕获可变局部变量）
-final class URLBox {
-    private var items: [String]
-    private let lock = NSLock()
-    init(_ urls: [String]) { items = urls }
-    func get(_ i: Int) -> String { lock.lock(); defer { lock.unlock() }; return items[i] }
-    func set(_ i: Int, _ v: String) { lock.lock(); items[i] = v; lock.unlock() }
-}
-
 /// 并发场景下的记录容器 + 进度计数
 final class RecordBox {
     private var records: [[String: Any]?]
@@ -1403,6 +1401,7 @@ final class RecordBox {
 }
 
 /// 合计金额的并发结果容器（引用类型，供多个线程安全写入）
+/// key 用 rid（记录 id），不用 URL 字符串 —— 避免前后端各自提取 URL 导致 key 对不上
 final class AmountBox {
     private var amounts: [String: Any] = [:]
     private var buyers: [String: Any] = [:]
@@ -1411,25 +1410,25 @@ final class AmountBox {
     private let lock = NSLock()
 
     /// 写入一条取数结果，返回已完成数量
-    func put(_ url: String, _ rec: InvoiceRecord?) -> Int {
+    func put(_ rid: String, _ rec: InvoiceRecord?) -> Int {
         lock.lock()
         let meta = rec?.meta ?? [:]
         let amt = meta["amount"]
-        amounts[url] = (amt is NSNull || amt == nil) ? NSNull() : amt!
+        amounts[rid] = (amt is NSNull || amt == nil) ? NSNull() : amt!
         let b = meta["buyer"]
-        buyers[url] = (b is NSNull || b == nil) ? NSNull() : b!
+        buyers[rid] = (b is NSNull || b == nil) ? NSNull() : b!
         let t = meta["tax_id"]
-        taxIds[url] = (t is NSNull || t == nil) ? NSNull() : t!
+        taxIds[rid] = (t is NSNull || t == nil) ? NSNull() : t!
         completed += 1
         let c = completed
         lock.unlock()
         return c
     }
 
-    /// 该链接是否已拿到金额（重试时只补失败的）
-    func amount(of url: String) -> Double? {
+    /// 该记录是否已拿到金额（重试时只补失败的）
+    func amount(of rid: String) -> Double? {
         lock.lock(); defer { lock.unlock() }
-        if let d = amounts[url] as? Double { return d }
+        if let d = amounts[rid] as? Double { return d }
         return nil
     }
 
