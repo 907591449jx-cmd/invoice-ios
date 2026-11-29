@@ -25,7 +25,7 @@ jobs:
 
       - name: CryptoKit 卡密互通自检
         run: |
-          swiftc -o /tmp/selftest InvoiceApp/LicenseSelfTest.swift tools/selftest-main.swift
+          swiftc -o /tmp/selftest InvoiceApp/License.swift InvoiceApp/LicenseSelfTest.swift tools/selftest/main.swift
           /tmp/selftest
 
       - name: Build unsigned app
