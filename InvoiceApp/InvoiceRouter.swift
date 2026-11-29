@@ -22,6 +22,8 @@ class InvoiceRouter {
         var owner: String
         var state: String = "queued"
         var progress: [String: Any] = [:]
+        /// 实时统计：处理过程中随每条更新，前端轮询时展示（不再等全部结束）
+        var live: [String: Any] = ["ok": 0, "fail": 0, "skip": 0, "amount": 0.0]
         var result: [String: Any] = [:]
         var error: String = ""
         var cancel = false
@@ -853,11 +855,16 @@ class InvoiceRouter {
 
         // 先把要跳过的条目（重复链接 / 格式异常）直接落结果：
         // 它们不发任何网络请求，也不该混进「失败」里
+        var skipCount = 0
         for i in urls.indices {
             guard let why = items[i].skip else { continue }
             recBox.put(i, ["url": urls[i], "rid": items[i].rid, "idx": i + 1,
                            "kind": items[i].kind, "error": "", "skipped": true,
                            "skip_reason": why, "files": []])
+            skipCount += 1
+        }
+        if skipCount > 0 {
+            updateJob(jid) { $0.live["skip"] = skipCount }
         }
 
         // 统一并发池：所有待处理条目一起跑，探测与解析重叠执行。
@@ -891,10 +898,23 @@ class InvoiceRouter {
             } else {
                 r = self.fetcher.resolve(url: urls[i], throttle: nil, wanted: wanted)
             }
-            let done = recBox.put(i, self.buildRecord(idx: i + 1, rid: items[i].rid,
-                                                      url: urls[i], kind: items[i].kind,
-                                                      rec: r, wanted: wanted))
-            self.updateJob(jid) { $0.progress = ["done": done, "total": total] }
+            let built = self.buildRecord(idx: i + 1, rid: items[i].rid,
+                                         url: urls[i], kind: items[i].kind,
+                                         rec: r, wanted: wanted)
+            let done = recBox.put(i, built)
+            // 实时统计：每处理完一条就累加，前端轮询时立即看到成功数/金额变化
+            self.updateJob(jid) { j in
+                j.progress = ["done": done, "total": total]
+                if (built["skipped"] as? Bool) == true {
+                    j.live["skip"] = (j.live["skip"] as? Int ?? 0) + 1
+                } else if !(built["error"] as? String ?? "").isEmpty {
+                    j.live["fail"] = (j.live["fail"] as? Int ?? 0) + 1
+                } else {
+                    j.live["ok"] = (j.live["ok"] as? Int ?? 0) + 1
+                    j.live["amount"] = (j.live["amount"] as? Double ?? 0)
+                        + (built["amount"] as? Double ?? 0)
+                }
+            }
         }
 
         // 统一并发池：6 路（对石化/直链足够快，又不触发站点限流）
@@ -1138,10 +1158,13 @@ class InvoiceRouter {
         }
         let state = j.state
         let progress = j.progress
+        let live = j.live
         let result = j.result
         let error = j.error
         jobLock.unlock()
-        if state == "queued" || state == "running" { return .json(["state": state, "progress": progress]) }
+        if state == "queued" || state == "running" {
+            return .json(["state": state, "progress": progress, "live": live])
+        }
         if state == "error" { return .json(["state": "error", "error": error]) }
         var out: [String: Any] = ["state": "done", "progress": progress]
         for (k, v) in result { out[k] = v }
