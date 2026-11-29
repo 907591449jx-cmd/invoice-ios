@@ -84,10 +84,6 @@ class InvoiceFetcher {
     private var sourceCache: [String: (String, String)] = [:]
     private let sourceLock = NSLock()
     private let nnAPI = "https://nnfp.jss.com.cn/sapi/scan2/getIvcDetailShow.do"
-    /// 共享节流门：所有 302 跳转探测都走这里。
-    /// 探测阶段（isNuonuoSource）在并发池外执行，如果不在这里限速，
-    /// 50 条链接的第一次探测就会裸奔 -> 触发诺诺源站 403 累积封禁。
-    private let probeThrottle = NuonuoThrottle()
 
     init(work: URL) {
         self.work = work
@@ -347,10 +343,8 @@ class InvoiceFetcher {
     // 不跟随重定向地拿 Location（诺诺跳板链）
     private func redirectLocation(_ url: String, cookie: String? = nil,
                                   throttle: NuonuoThrottle? = nil) -> (Int, String, [String: String])? {
-        // 所有 302 探测统一走节流门 —— 实测只限 API 会导致
-        // 每条链接 3-4 个跳转请求裸奔，累积触发源站 403 封禁。
-        // 探测阶段拿不到外部 throttle，所以用实例级的共享节流器兜底。
-        (throttle ?? probeThrottle).waitSlot()
+        // 跳转链不限速：实测连打 8 次都是 302，403 只发生在 API POST。
+        // 限速跳转会把 61 条从 165s 拖到 265s，白花时间还更容易超时。
         guard let u = URL(string: url) else { return nil }
         var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         req.httpMethod = "GET"
@@ -498,13 +492,27 @@ class InvoiceFetcher {
     /// 复用它就不用把同一条跳转链再走一遍（更快，也更不容易被源站限流）
     private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
                                cookie: String = "") -> InvoiceRecord? {
-        guard let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie, throttle: throttle) else {
-            return failed(FetchError.business + "：跳转链取不到发票标识")
-        }
-        let detail = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle)
-        guard let json = detail.json else {
+        if let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie, throttle: throttle) {
+            let detail = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle)
+            if let json = detail.json {
+                return recordFromNuonuoJSON(json, metaOnly: metaOnly)
+            }
+            // 快速通道失败（多为 API 403 限流）→ 浏览器兜底。
+            // 页面自己调接口，带完整浏览器环境，不会被源站风控拦。
+            if let json = NuonuoBrowser.shared.fetchJSON(url) {
+                return recordFromNuonuoJSON(json, metaOnly: metaOnly)
+            }
             return failed(detail.reason ?? FetchError.business)
         }
+        // 跳转链都拿不到标识时，浏览器仍可自己走完跳转链，再兜一次
+        if let json = NuonuoBrowser.shared.fetchJSON(url) {
+            return recordFromNuonuoJSON(json, metaOnly: metaOnly)
+        }
+        return failed(FetchError.business + "：跳转链取不到发票标识")
+    }
+
+    /// 从接口 JSON 构建记录：快速通道与浏览器兜底共用，两条路径行为一致
+    private func recordFromNuonuoJSON(_ json: [String: Any], metaOnly: Bool) -> InvoiceRecord? {
         guard let data = json["data"] as? [String: Any],
               let iv = data["invoiceSimpleVo"] as? [String: Any] else {
             return failed("返回数据格式异常")
@@ -547,11 +555,9 @@ class InvoiceFetcher {
             if !jar.isEmpty {
                 cookie = jar.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
             }
-            // 403 = 源站限流：温和退避后重试同一跳（不激进 sleep，实测激进反而更差）
-            if code == 403 {
-                throttle?.noteLimit()
-                continue   // 下一轮 for 会重新请求同一个 cur
-            }
+            // 跳转链偶发 403：重试同一跳即可。不要碰 API 限速器，
+            // 否则会把接口速率无端压低（实测跳转链 403 与 API 限流无关）。
+            if code == 403 { continue }
             if (300..<399).contains(code), !loc.isEmpty {
                 let nxt = URL(string: loc, relativeTo: URL(string: cur))?.absoluteString ?? loc
                 if let comps = URLComponents(string: nxt), let q = comps.queryItems {
