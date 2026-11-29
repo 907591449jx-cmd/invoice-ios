@@ -1798,12 +1798,6 @@ body.is-busy .btn-action::after{display:none}
                          fail: st.live.fail|0, skip: st.live.skip|0,
                          amount: Number(st.live.amount||0) }, false);
           }
-          // 后端所有条目都处理完但状态还没切 done（落盘/打包中）时，日志明确提示
-          if (st.state === 'running' && st.progress && st.progress.total &&
-              st.progress.done >= st.progress.total && !st._packLogged) {
-            st._packLogged = true;
-            log('全部链接已处理完，正在打包文件…', 'info');
-          }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); stopTimer(); setRunning(false); return null; }
         }
@@ -1815,14 +1809,15 @@ body.is-busy .btn-action::after{display:none}
       currentJob = null;
       token = data.token;
       updateStat(data.summary); await renderResults(data.manifest);
+      btnPack.disabled = false;
+      stopTimer(); setRunning(false);
+      // 完成文案放最后：打包按钮亮了、计时停了，才说「完成」
       if (data.cancelled) {
         log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
             + ' 条，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
       } else {
         log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
       }
-      btnPack.disabled = false;
-      stopTimer(); setRunning(false);
       return data;
     } catch(e) { log('请求出错：' + e.message, 'err'); stopTimer(); setRunning(false); return null; }
   };
