@@ -562,7 +562,13 @@ class InvoiceFetcher {
         for (fmt, key) in mapping {
             guard let fu = iv[key] as? String, !fu.isEmpty else { continue }
             if fmt == "xml" {
-                // XML 要下载：既补购买方税号，本身也是要落盘的文件
+                // JSON 已带购买方/税号时不必下载 XML（省 0.3~1s/条）；
+                // 只有字段缺失才下载补齐。非 metaOnly 时 XML 本身要落盘，照常下。
+                let hasBuyer = !(meta["buyer"] is NSNull) && !(meta["buyer"] as? String ?? "").isEmpty
+                let hasTax = !(meta["tax_id"] is NSNull) && !(meta["tax_id"] as? String ?? "").isEmpty
+                if metaOnly && hasBuyer && hasTax {
+                    continue   // 合计/前端取数：字段齐全，跳过下载
+                }
                 guard let xd = downloadBytes(fu) else { continue }
                 if let text = String(data: xd, encoding: .utf8) {
                     mergeMeta(&meta, parseXML(text))
@@ -574,6 +580,16 @@ class InvoiceFetcher {
             }
         }
         return InvoiceRecord(meta: meta, files: files, source: "nuonuo")
+    }
+
+    /// 只跟 cha.php 的第一跳拿到 nnfp 短链（不碰诺诺接口，无风控）。
+    /// 供批量预解析并行调用：这一步源站慢（2~6s），并行后 6 条只要 ~5s。
+    func chaFirstHop(_ url: String) -> String? {
+        guard let hop = redirectLocation(url, cookie: nil, throttle: nil) else { return nil }
+        let (code, loc, _) = hop
+        guard (300..<399).contains(code), !loc.isEmpty else { return nil }
+        let nxt = URL(string: loc, relativeTo: URL(string: url))?.absoluteString ?? loc
+        return nxt.contains("nnfp.jss.com.cn") ? nxt : nil
     }
 
     private func nuonuoParams(_ url: String, initialCookie: String = "", throttle: NuonuoThrottle? = nil) -> (String, String)? {
