@@ -1149,78 +1149,108 @@ class InvoiceFetcher {
 
     // MARK: - 落盘 + 打包
 
-    /// 只把发票文件真正写到手机上（不打包）。
-    /// 打包交给「打包下载」按钮按需触发——处理流程不该等 zip。
-    func saveFiles(token: String, manifest: inout [[String: Any]], out: URL, saveFmts: Set<String>, byBuyer: Bool) -> Bool {
-        // files 在解析阶段存的是格式名（供日志显示），落盘前清空改为真实文件名
-        for i in 0..<manifest.count {
-            if (manifest[i]["error"] as? String ?? "").isEmpty { manifest[i]["files"] = [String]() }
+    /// 处理单条链接时，就把它要的格式文件下载并写盘（不打包）。
+    /// 这样「全部链接处理完」时文件已经躺在手机上，汇总和打包都不用再等下载。
+    func saveItem(record: inout [String: Any], out: URL, saveFmts: Set<String>, byBuyer: Bool) {
+        guard (record["error"] as? String ?? "").isEmpty, (record["skipped"] as? Bool) != true else { return }
+        let files = record["_files"] as? [[String: Any]] ?? []
+        var downloaded: [(fmt: String, data: Data)] = []
+        var pdfBytes: Data? = nil
+        for f in files {
+            guard let fmt = f["fmt"] as? String else { continue }
+            var d: Data? = nil
+            if let b64 = f["data"] as? String, !b64.isEmpty { d = Data(base64Encoded: b64) }
+            if (d == nil || d!.isEmpty), let u = f["url"] as? String, !u.isEmpty { d = downloadForSave(u) }
+            guard let data = d, !data.isEmpty else { continue }
+            if normFmt(fmt) == "pdf" { pdfBytes = data }
+            downloaded.append((fmt, data))
         }
-        // 摊平下载任务：_files 里可能含「仅用于转图的 PDF」（用户没勾 PDF 时）
-        var tasks: [(idx: Int, fmt: String, url: String)] = []
-        var inline: [(idx: Int, fmt: String, data: Data)] = []
-        for i in 0..<manifest.count {
-            guard (manifest[i]["error"] as? String ?? "").isEmpty else { continue }
-            for f in (manifest[i]["_files"] as? [[String: Any]] ?? []) {
-                guard let fmt = f["fmt"] as? String else { continue }
-                if let b64 = f["data"] as? String, !b64.isEmpty, let d = Data(base64Encoded: b64), !d.isEmpty {
-                    inline.append((i, fmt, d))
-                } else if let u = f["url"] as? String, !u.isEmpty {
-                    tasks.append((i, fmt, u))
-                }
+        let buyer = (record["buyer"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (record["seller"] as? String ?? "")
+        let amount = record["amount"] as? Double ?? 0
+        let no = record["invoice_no"] as? String ?? ""
+        var names: [String] = []
+        var paths: [String] = []
+        func put(_ data: Data, _ fmt: String) {
+            guard let rel = writeFile(data, fmt: fmt, seq: 0, buyer: buyer, amount: amount,
+                                     no: no, out: out, byBuyer: byBuyer) else { return }
+            names.append((rel as NSString).lastPathComponent)
+            paths.append(rel)
+        }
+        for (fmt, data) in downloaded {
+            guard saveFmts.contains(normFmt(fmt)) else { continue }
+            put(data, fmt)
+        }
+        // 勾了图片但源站没图：用 PDF 首页转 JPG 补上（和原来落盘阶段一致）
+        if record["_needJpg"] as? Bool == true, saveFmts.contains("jpg"),
+           !downloaded.contains(where: { normFmt($0.fmt) == "jpg" }) {
+            if let pd = pdfBytes {
+                if let jpg = pdfToJpg(pd) { put(jpg, "jpg") }
+                else { record["error"] = FetchError.saveFailed + "（PDF 转图片失败）" }
+            } else {
+                record["error"] = FetchError.saveFailed + "（PDF 未下载，无法转图片）"
             }
         }
-        let box = SaveBox()
-        if !tasks.isEmpty {
-            let sem = DispatchSemaphore(value: 8)
-            let grp = DispatchGroup()
-            for t in tasks {
-                sem.wait(); grp.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    defer { sem.signal(); grp.leave() }
-                    if let d = self.downloadForSave(t.url), !d.isEmpty {
-                        box.add(t.idx, t.fmt, d)
-                    }
-                }
-            }
-            grp.wait()
+        if names.isEmpty, (record["error"] as? String ?? "").isEmpty {
+            record["error"] = FetchError.saveFailed
         }
-        // 落盘：只写用户勾选的格式；同时留一份 PDF 字节供转图
-        var pdfBytes: [Int: Data] = [:]
-        for (idx, fmt, data) in inline + box.all() {
-            let fl = normFmt(fmt)
-            if fl == "pdf" { pdfBytes[idx] = data }
-            guard saveFmts.contains(fl) else { continue }
-            writeOne(data, idx: idx, fmt: fmt, seq: seqOf(manifest, idx), buyer: buyerOf(manifest, idx),
-                     amount: amountOf(manifest, idx), no: noOf(manifest, idx), out: out, byBuyer: byBuyer,
-                     manifest: &manifest)
+        // files 保持「格式名」用于日志显示（格式：PDF、XML）；真实文件名放内部字段
+        record["_paths"] = paths
+    }
+
+    /// 写一个文件到「格式/（购买方/）」目录，返回相对路径；seq>0 时加序号前缀
+    private func writeFile(_ d: Data, fmt: String, seq: Int, buyer: String, amount: Double,
+                           no: String, out: URL, byBuyer: Bool) -> String? {
+        let buyerSafe = safeFileName(buyer)
+        let ext = normFmt(fmt)
+        let dirName = fmtDir(fmt)
+        let baseDir = byBuyer ? out.appendingPathComponent(buyerSafe) : out
+        let dir = baseDir.appendingPathComponent(dirName, isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let amtStr = amount > 0 ? String(format: "%.2f", amount) : "na"
+        var buyerShort = String(buyerSafe.prefix(24))
+        func nm() -> String {
+            let head = seq > 0 ? String(format: "%02d_", seq) : ""
+            return safeFileName("\(head)\(amtStr)_\(no)_\(buyerShort).\(ext)")
         }
-        // 勾了图片但源站没图：用 PDF 首页转 JPG 补上
-        for i in 0..<manifest.count {
-            guard manifest[i]["_needJpg"] as? Bool == true else { continue }
-            guard let pd = pdfBytes[i] else {
-                manifest[i]["error"] = FetchError.saveFailed + "（PDF 未下载，无法转图片）"
-                continue
-            }
-            guard let jpg = pdfToJpg(pd) else {
-                manifest[i]["error"] = FetchError.saveFailed + "（PDF 转图片失败）"
-                continue
-            }
-            writeOne(jpg, idx: i, fmt: "jpg", seq: seqOf(manifest, i), buyer: buyerOf(manifest, i),
-                     amount: amountOf(manifest, i), no: noOf(manifest, i), out: out, byBuyer: byBuyer,
-                     manifest: &manifest)
+        var fileName = nm()
+        while fileName.utf8.count > 170, buyerShort.count > 4 {
+            buyerShort = String(buyerShort.dropLast())
+            fileName = nm()
         }
+        guard (try? d.write(to: dir.appendingPathComponent(fileName))) != nil else { return nil }
+        return (byBuyer ? buyerSafe + "/" : "") + dirName + "/" + fileName
+    }
+
+    /// 收尾：校验落盘结果 + 按最终序号改名 + 写明细表。不再下载任何文件。
+    func finalizeFiles(manifest: inout [[String: Any]], out: URL) -> Bool {
         // 落盘校验：本该有文件却一个都没写出来 → 判失败，别让统计虚高
-        // 跳过的条目（重复/格式异常）本来就没文件，不算失败
         for i in 0..<manifest.count {
             guard (manifest[i]["error"] as? String ?? "").isEmpty else { continue }
             if (manifest[i]["skipped"] as? Bool) == true { continue }
-            let saved = manifest[i]["files"] as? [String] ?? []
-            if saved.isEmpty {
+            if (manifest[i]["_paths"] as? [String] ?? []).isEmpty {
                 manifest[i]["error"] = FetchError.saveFailed
             }
         }
-        // 明细表（xlsx 太复杂，这里生成 CSV，前端列表已能显示全部字段）
+        // 序号改名：写盘时还不知道最终序号（乱序完成），这里统一补前缀，纯改名、毫秒级
+        for i in 0..<manifest.count {
+            guard let seq = manifest[i]["seq"] as? Int, seq > 0,
+                  let paths = manifest[i]["_paths"] as? [String], !paths.isEmpty else { continue }
+            var names: [String] = []
+            var newPaths: [String] = []
+            for rel in paths {
+                let dir = (rel as NSString).deletingLastPathComponent
+                let base = (rel as NSString).lastPathComponent
+                let newBase = String(format: "%02d_%@", seq, base)
+                let src = out.appendingPathComponent(rel)
+                let dst = out.appendingPathComponent(dir.isEmpty ? newBase : dir + "/" + newBase)
+                try? fm.moveItem(at: src, to: dst)
+                names.append(newBase)
+                newPaths.append(dir.isEmpty ? newBase : dir + "/" + newBase)
+            }
+            manifest[i]["files"] = names
+            manifest[i]["_paths"] = newPaths
+        }
         writeDetailCSV(manifest: manifest, out: out)
         return true
     }
