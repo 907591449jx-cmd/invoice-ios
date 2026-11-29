@@ -257,7 +257,7 @@ textarea{min-height:168px;padding:14px 15px;border-radius:18px}
 .log-box::-webkit-scrollbar{width:4px}
 .log-box::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:4px}
 .log-box::-webkit-scrollbar-track{background:transparent}
-.log-ln{padding-left:0}
+.log-ln{padding-left:0;white-space:pre-wrap;word-break:break-all}
 .log-err,.log-warn,.log-bad{position:relative;padding-left:12px}
 .log-err::before,.log-warn::before,.log-bad::before{
   content:"";position:absolute;left:0;top:.72em;width:6px;height:6px;border-radius:50%}
@@ -390,7 +390,6 @@ body.is-busy .btn-action::after{display:none}
       <div class="sc"><b class="c-ink" id="statTotal">0</b><span>总计</span></div>
       <div class="sc"><b class="c-ok" id="statOk">0</b><span>成功</span></div>
       <div class="sc"><b class="c-fail" id="statFail">0</b><span>失败</span></div>
-      <div class="sc"><b class="c-skip" id="statSkip">0</b><span>跳过</span></div>
       <span class="sc-right">
         <span class="stat-amount-value" id="statAmount">¥0.00</span>
         <span class="time-badge" id="statTime">--</span>
@@ -439,7 +438,7 @@ body.is-busy .btn-action::after{display:none}
   <div class="card">
     <div class="card-title"><span class="dot"></span>运行日志
       <span style="margin-left:auto;display:flex;gap:8px">
-        <button class="btn-mini" id="btnRetry" type="button" onclick="retryFailed()" style="display:none">重试失败</button>
+        <button class="btn-mini" id="btnRetry" type="button" onclick="retryFailed()" style="display:none">重试</button>
         <button class="btn-mini danger" id="btnCancel" type="button" onclick="cancelProcess()" style="display:none">取消</button>
       </span>
     </div>
@@ -712,7 +711,6 @@ body.is-busy .btn-action::after{display:none}
     $('statTotal').textContent = n(s.total);
     $('statOk').textContent = n(s.ok);
     $('statFail').textContent = n(s.fail);
-    $('statSkip').textContent = n(s.skip);
     $('statAmount').textContent = '¥' + n(s.amount).toFixed(2);
     // 处理中的实时轮询由调用方按 done/total 推进进度条（含跳过项），
     // 这里默认仍按 ok+fail 算，供完成后一次性刷新用
@@ -1790,7 +1788,7 @@ body.is-busy .btn-action::after{display:none}
               lastDone = done;
               log('已处理 ' + done + '/' + total + ' 条' + (st.live ?
                 '（成功 ' + (st.live.ok|0) + ' / 失败 ' + (st.live.fail|0) +
-                ' / 跳过 ' + (st.live.skip|0) + '，金额 ¥' + Number(st.live.amount||0).toFixed(2) + '）' : ''), 'info');
+                '，金额 ¥' + Number(st.live.amount||0).toFixed(2) + '）' : ''), 'info');
             }
           }
           if (st.live) {
@@ -1809,14 +1807,11 @@ body.is-busy .btn-action::after{display:none}
       currentJob = null;
       token = data.token;
       updateStat(data.summary); await renderResults(data.manifest);
-      const skipN = data.summary.skip || 0;
-      const skipTxt = skipN ? ' / 跳过 ' + skipN : '';
       if (data.cancelled) {
         log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
-            + ' 条' + skipTxt + '，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
+            + ' 条，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
       } else {
-        log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail
-            + skipTxt + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
+        log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
       }
       btnPack.disabled = false;
       stopTimer(); setRunning(false);
@@ -1833,18 +1828,17 @@ body.is-busy .btn-action::after{display:none}
     };
     lastFailedUrls = [];
     for (const m of manifest) {
-      // 跳过：重复链接 / 格式异常 / 用户取消 —— 不算失败，单独一类
-      if (m.skipped) {
-        const why = m.skip_reason || '已跳过';
-        log('  ⏭ 第 ' + m.idx + ' 条 [跳过] ' + why, 'warn');
-        continue;
-      }
+      // 跳过项不显示（用户要求去掉，不占地方）
+      if (m.skipped) continue;
       if (m.error) {
         // 「已取消」是用户主动停的，不算失败，不进重试清单
         if (m.url && m.error !== '已取消') lastFailedUrls.push(m.url);
         // 类型标识：查询链接要跟随跳转（慢），直链直接下（快）
         const kindTag = m.kind === 'query' ? '查询' : (m.kind === 'file' ? '直链' : '');
-        log('  ✗ 第 ' + m.idx + ' 条 ' + (kindTag ? '[' + kindTag + '] ' : '') + '[' + (m.source||'') + '] ' + m.error, 'err');
+        // 链接太长只显示首尾，完整链接可点「重试」自动填回输入框
+        const shortUrl = m.url ? (m.url.length > 66 ? m.url.slice(0, 40) + '…' + m.url.slice(-22) : m.url) : '';
+        log('  ✗ 第 ' + m.idx + ' 条 ' + (kindTag ? '[' + kindTag + '] ' : '') + '[' + (m.source||'') + '] ' + m.error
+            + (shortUrl ? '\n      ' + shortUrl : ''), 'err');
         bumpReason(m.error);
         continue;
       }
@@ -1864,7 +1858,7 @@ body.is-busy .btn-action::after{display:none}
     const rb = $('btnRetry');
     if (rb) {
       rb.style.display = lastFailedUrls.length ? 'inline-block' : 'none';
-      rb.textContent = lastFailedUrls.length ? ('重试失败 ' + lastFailedUrls.length + ' 张') : '重试失败';
+      rb.textContent = lastFailedUrls.length ? ('重试 (' + lastFailedUrls.length + ')') : '重试';
     }
     if (failReasons.size) {
       const parts = [...failReasons.entries()].sort((a, b) => b[1] - a[1])
@@ -1897,8 +1891,9 @@ body.is-busy .btn-action::after{display:none}
     authItems = authItems.filter(it => lastFailedUrls.indexOf(it.url) >= 0);
     syncPh(); updateLinkCount();
     const rb = $('btnRetry'); if (rb) rb.style.display = 'none';
-    log('已把 ' + lastFailedUrls.length + ' 条失败链接填回输入框，直接点「开始处理」重试', 'info');
-    urlList.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    log('重试 ' + lastFailedUrls.length + ' 条失败链接…', 'info');
+    // 填回后直接重新处理，不用再点「开始处理」
+    startProcess();
   };
 
   // ============ 缓存管理（头像菜单 → 缓存管理）============
