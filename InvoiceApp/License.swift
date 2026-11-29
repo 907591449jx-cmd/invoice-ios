@@ -255,6 +255,21 @@ final class License {
         return 0
     }
 
+/// 并发拉黑名单的两个来源（文件 + issue）的收集器
+final class RevokeFetchBox {
+    private var fileList: [[String: Any]] = []
+    private var issueList: [[String: Any]] = []
+    private let lock = NSLock()
+    func put(_ key: String, _ list: [[String: Any]]) {
+        lock.lock()
+        if key == "file" { fileList = list } else { issueList = list }
+        lock.unlock()
+    }
+    var file: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return fileList }
+    var issues: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return issueList }
+}
+
+
     // MARK: - 激活记录
 
     private struct Record: Codable {
@@ -326,6 +341,16 @@ final class License {
     static let REVOKE_URL = URL(string:
         "https://raw.githubusercontent.com/907591449jx-cmd/invoice-ios/main/license-revoke.json")!
 
+    /// 黑名单的 api 读取地址：实时（无 CDN 延迟），raw 拉不到时用它。
+    /// 公开仓库的 contents 接口匿名可读。
+    static let REVOKE_API_URL = URL(string:
+        "https://api.github.com/repos/907591449jx-cmd/invoice-ios/contents/license-revoke.json")!
+
+    /// 撤销 Issue 列表：标题带 [revoke] 的 issue 即一条撤销请求。
+    /// 公开仓库的 issue 匿名可读，所以撤销的「降级通道」不依赖任何工作流。
+    static let REVOKE_ISSUES_URL = URL(string:
+        "https://api.github.com/repos/907591449jx-cmd/invoice-ios/issues?state=all&per_page=100")!
+
     private static var revokeCacheFile: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("license_revoked.json")
@@ -353,32 +378,135 @@ final class License {
         return revokedList().contains { ($0["id"] as? String) == id }
     }
 
+    /// 拉黑名单列表。优先 api（实时），raw 兜底（免认证、稳定）。
+    /// 返回空数组表示没拉到（调用方应保留原缓存）。
+    private static func fetchRevokedList(timeout: TimeInterval = 12) -> [[String: Any]] {
+        // ① api：实时，无 CDN 延迟
+        if let list = fetchRevokedFromAPI(timeout: timeout), !list.isEmpty { return list }
+        // ② raw 兜底
+        let sem = DispatchSemaphore(value: 0)
+        var data: Data?
+        let task = URLSession.shared.dataTask(with: REVOKE_URL) { d, _, _ in data = d; sem.signal() }
+        task.resume()
+        _ = sem.wait(timeout: .now() + timeout)
+        guard let d = data,
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              obj["revoked"] != nil else { return [] }
+        return obj["revoked"] as? [[String: Any]] ?? []
+    }
+
+    /// 走 api.github.com 读黑名单（实时）。公开仓库匿名可读。
+    private static func fetchRevokedFromAPI(timeout: TimeInterval = 12) -> [[String: Any]]? {
+        var req = URLRequest(url: REVOKE_API_URL, timeoutInterval: timeout)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let sem = DispatchSemaphore(value: 0)
+        var data: Data?
+        URLSession.shared.dataTask(with: req) { d, _, _ in data = d; sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + timeout)
+        guard let d = data,
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let b64 = j["content"] as? String,
+              let raw = Data(base64Encoded: b64.replacingOccurrences(of: "\n", with: "")),
+              let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              obj["revoked"] != nil else { return nil }
+        return obj["revoked"] as? [[String: Any]] ?? []
+    }
+
+
+    /// 扫 GitHub Issues 里的 [revoke] 标记，解析出卡密 id。
+    /// 匿名可读；拉不到就返回空（不影响主流程）。
+    private static func fetchRevokedFromIssues(timeout: TimeInterval = 12) -> [[String: Any]] {
+        var req = URLRequest(url: REVOKE_ISSUES_URL, timeoutInterval: 15)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let sem = DispatchSemaphore(value: 0)
+        var data: Data?
+        URLSession.shared.dataTask(with: req) { d, _, _ in data = d; sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + timeout)
+        guard let d = data,
+              let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return [] }
+        var out: [[String: Any]] = []
+        for it in arr {
+            let title = it["title"] as? String ?? ""
+            guard title.lowercased().contains("[revoke]") else { continue }
+            let body = it["body"] as? String ?? ""
+            // 正文是 JSON：{"id":"...","note":"...","t":...}；也兼容老写法
+            var id = ""
+            var note = ""
+            var t = Int(Date().timeIntervalSince1970)
+            if let j = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] {
+                id = j["id"] as? String ?? ""
+                note = j["note"] as? String ?? ""
+                if let tv = j["t"] as? Int { t = tv }
+            }
+            if id.isEmpty {
+                if let m = body.range(of: "\"id\"\\s*:\\s*\"([0-9a-fA-F]{8,64})\"",
+                                     options: .regularExpression) {
+                    id = String(body[m]).replacingOccurrences(of: "\"id\"\\s*:\\s*\"", with: "")
+                        .replacingOccurrences(of: "\"", with: "")
+                }
+            }
+            guard !id.isEmpty else { continue }
+            out.append(["id": id, "t": t, "note": note])
+        }
+        return out
+    }
+
+    /// 合并两处来源（文件 + issue），按 id 去重
+    private static func mergeRevoked(_ fileList: [[String: Any]], _ issueList: [[String: Any]]) -> [[String: Any]] {
+        var seen: Set<String> = []
+        var out: [[String: Any]] = []
+        for it in fileList + issueList {
+            guard let id = it["id"] as? String, !id.isEmpty, !seen.contains(id) else { continue }
+            seen.insert(id)
+            out.append(it)
+        }
+        return out
+    }
+
+
     /// 后台静默更新黑名单（1 小时节流，失败保留缓存）——不阻塞任何请求
     static func refreshRevokes() {
         revokeLock.lock()
         if Date().timeIntervalSince1970 - lastRevokeFetch < 3600 { revokeLock.unlock(); return }
         lastRevokeFetch = Date().timeIntervalSince1970
         revokeLock.unlock()
-        URLSession.shared.dataTask(with: REVOKE_URL) { data, _, _ in
-            guard let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  obj["revoked"] != nil else { return }
-            try? data.write(to: revokeCacheFile)
-        }.resume()
+        DispatchQueue.global(qos: .utility).async {
+            let list = fetchRevokedList()
+            // 再扫 issue 里的 [revoke] 标记（撤销的降级通道，不依赖工作流）
+            let issues = fetchRevokedFromIssues()
+            let merged = mergeRevoked(list, issues)
+            guard !merged.isEmpty else { return }
+            guard let out = try? JSONSerialization.data(withJSONObject: ["v": 1, "revoked": merged]) else { return }
+            try? out.write(to: revokeCacheFile)
+        }
     }
 
     /// 同步拉一次黑名单（激活前调用，最多等 3 秒；拉不到就用缓存）
     static func refreshRevokesSync(timeout: TimeInterval = 3) {
+        // 三个来源（api / raw / issues）并发拉取，共享同一个总预算：
+        // 谁先回来用谁，超时就用本地缓存 —— 激活界面不能被卡住。
+        let box = RevokeFetchBox()
         let sem = DispatchSemaphore(value: 0)
-        var got: Data?
-        let task = URLSession.shared.dataTask(with: REVOKE_URL) { d, _, _ in got = d; sem.signal() }
-        task.resume()
-        _ = sem.wait(timeout: .now() + timeout)
-        if let d = got,
-           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-           obj["revoked"] != nil {
-            try? d.write(to: revokeCacheFile)
+        let budget = timeout
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let list = fetchRevokedList(timeout: budget)
+            if !list.isEmpty { box.put("file", list) }
+            sem.signal()
         }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let list = fetchRevokedFromIssues(timeout: budget)
+            if !list.isEmpty { box.put("issues", list) }
+            sem.signal()
+        }
+        // 等两个来源都结束，或到预算上限
+        _ = sem.wait(timeout: .now() + budget)
+        _ = sem.wait(timeout: .now() + budget)
+
+        let merged = mergeRevoked(box.file, box.issues)
+        guard !merged.isEmpty else { return }
+        guard let out = try? JSONSerialization.data(withJSONObject: ["v": 1, "revoked": merged]) else { return }
+        try? out.write(to: revokeCacheFile)
     }
 
     // MARK: - 激活
