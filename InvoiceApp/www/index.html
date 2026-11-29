@@ -160,6 +160,7 @@ body{padding-bottom:calc(104px + var(--safe-bottom))}
 .c-fail{color:var(--red)}
 .stats .sc-right{margin-left:auto;display:flex;align-items:baseline;gap:6px;flex:none}
 .stat-amount-value{font-size:15px;font-weight:650;letter-spacing:-.3px;color:var(--blue);font-variant-numeric:tabular-nums}
+.app-ver{margin-left:6px;font-size:9.5px;font-weight:500;color:var(--ink-2);opacity:.55;letter-spacing:.2px;vertical-align:2px}
 .time-badge{flex:none;font-size:11px;font-weight:500;color:var(--ink-2);background:var(--press);
   padding:1px 6px;border-radius:var(--r-pill);line-height:1.5;font-variant-numeric:tabular-nums}
 .progress-wrap{margin:7px 0 0}
@@ -348,7 +349,7 @@ body.is-busy .btn-action::after{display:none}
 <header class="header">
   <div class="header-inner">
     <span class="header-icon"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 8H13V3.5zM7 12h10v1.5H7V12zm0 3h10v1.5H7V15zm0-6h4v1.5H7V9z"/></svg></span>
-    <h1>电子发票批量下载</h1>
+    <h1>电子发票批量下载<span class="app-ver" id="appVer">{{ build }}</span></h1>
   </div>
   <button class="avatar" id="avatar" onclick="toggleUserMenu(event)" title="{{ email }}"><svg viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-4.42 0-8 2.24-8 5v1h16v-1c0-2.76-3.58-5-8-5z"/></svg></button>
   <div class="user-menu" id="userMenu">
@@ -719,7 +720,12 @@ body.is-busy .btn-action::after{display:none}
     if (advanceBar) fill.style.width = (n(s.total) ? Math.round((n(s.ok)+n(s.fail))/n(s.total)*100) : 0) + '%';
     updateLinkCount();
   };
-  const tickTimer = () => { if (startTime) $('statTime').textContent = ((Date.now()-startTime)/1000).toFixed(1) + 's'; };
+  // 读数只认「运行中」：isRunning 一落，即使还有 interval 残留，秒表也绝不再跳。
+  // 这是「处理完/合计完还在跑秒」的最终防线——不依赖任何一处 stopTimer 是否被调到。
+  const tickTimer = () => {
+    if (!isRunning || !startTime) return;
+    $('statTime').textContent = ((Date.now()-startTime)/1000).toFixed(1) + 's';
+  };
   // 防重复：起新表前先清掉任何已存在的 interval（之前 startTimer 被调两次时，
   // 第一个 id 被覆盖，stopTimer 只清第二个，第一个永远在跑 → 处理完还跑秒）
   const startTimer = () => {
@@ -743,6 +749,13 @@ body.is-busy .btn-action::after{display:none}
     setRunning(false);
     if (hasResult && (token || dlFiles.length)) btnPack.disabled = false;
   };
+  // 看门狗：每分钟 1 次的自愈，非运行态下清掉任何残留 interval。
+  // 读数由 tickTimer 的 isRunning 判断兜住，这里只做资源清理，不改显示。
+  setInterval(() => {
+    if (isRunning) return;
+    if (timerId !== null) { clearInterval(timerId); timerId = null; }
+    if (startTime !== null) startTime = null;
+  }, 1000);
   // 顶栏：静止保持通透（液态感），一滚动就转实，保证标题永远清晰
   let lastScrolled = false;
   const syncHeader = () => {
@@ -1884,7 +1897,7 @@ body.is-busy .btn-action::after{display:none}
     totalAmt = amt;
     // 全部失败时也要出总结行，否则界面看着像卡住了（文案与成功时完全一致）
     log('✅ 处理完成！成功'+ok+' 失败'+fail+' 总计¥'+amt.toFixed(2)+'，点「打包下载」保存', 'ok');
-    setRunning(false);
+    finishRun(true);
   };
   const packFrontend = async (urls, files) => {
     if (!files.length) return;
@@ -2237,7 +2250,7 @@ body.is-busy .btn-action::after{display:none}
     const bc = $('btnCancel');
     if (bc) { bc.disabled = true; bc.textContent = '取消中…'; }
     if (!currentJob) {          // 纯前端（昆仑）直连：关掉运行标记，未开始的任务会直接跳过
-      setRunning(false);
+      finishRun(true);          // 已完成的仍可打包：停表 + 亮按钮
       log('已取消：正在下载的会尽快结束，已完成的仍可打包', 'warn');
       return;
     }
@@ -2320,6 +2333,7 @@ body.is-busy .btn-action::after{display:none}
   window.calculateTotal = async () => {
     ping();
     try {
+    setRunning(true);                      // 合计同样是「一次运行」：锁按钮、亮取消、守护秒表
     organizeUrls();                        // 先整理发票链接（去重/去杂）
     // 用后端权威清单（与金额接口的 key 同源，避免金额查不到）
     const rawText = urlList.value;
