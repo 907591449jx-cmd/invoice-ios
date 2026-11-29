@@ -1764,7 +1764,9 @@ body.is-busy .btn-action::after{display:none}
       const t0 = Date.now();
       // 超时按条数估算：诺诺约 1.4s/张，再留 2 分钟余量；不足 20 分钟按 20 分钟。
       // 以前写死 20 分钟，而「单批最多 1000 条」的物理耗时超过 20 分钟，必然前端先超时。
-      const budget = Math.max(20 * 60 * 1000, urls.length * 3000 + 120000);
+      // 不设前端硬超时：后端每条都有结果，等 state=done 即可。
+      // 原 budget=303s 会在后端还在跑时提前退出，定时器不停、重试按钮也不显示。
+      const budget = 60 * 60 * 1000;
       let lastState = '';
       let lastDone = -1;
       while (true) {
@@ -1796,11 +1798,17 @@ body.is-busy .btn-action::after{display:none}
                          fail: st.live.fail|0, skip: st.live.skip|0,
                          amount: Number(st.live.amount||0) }, false);
           }
+          // 后端所有条目都处理完但状态还没切 done（落盘/打包中）时，日志明确提示
+          if (st.state === 'running' && st.progress && st.progress.total &&
+              st.progress.done >= st.progress.total && !st._packLogged) {
+            st._packLogged = true;
+            log('全部链接已处理完，正在打包文件…', 'info');
+          }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); stopTimer(); setRunning(false); return null; }
         }
         if (Date.now() - t0 > budget) {
-          log('处理失败：处理超时（服务端可能仍在继续，稍后可用「重试失败」补跑）', 'err');
+          log('处理超时，停止等待（服务端可能仍在继续，可稍后重试）', 'err');
           stopTimer(); setRunning(false); return null;
         }
       }
