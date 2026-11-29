@@ -1608,6 +1608,22 @@ body.is-busy .btn-action::after{display:none}
     setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
     log('开始处理 ' + urls.length + ' 张发票（诺诺 · 浏览器取数 + 前端下载）…', 'info'); startTimer();
     const total = urls.length;
+    // 批量并行预解析 cha.php 第一跳（慢跳板，并行后 6 条 ~5s 而非串行 ~20s）
+    const workUrls = urls.slice();
+    if (urls.some(u => /cha\.php/i.test(u))) {
+      try {
+        const pr = await fetch(SC('/api/nuonuo/prefetch'), {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ urls: urls })
+        });
+        if (pr.ok) {
+          const pj = await pr.json();
+          if (pj.ok && Array.isArray(pj.shorts)) {
+            urls.forEach((u, i) => { if (pj.shorts[i]) workUrls[i] = pj.shorts[i]; });
+          }
+        }
+      } catch (e) { /* 预解析失败就用原链接，行为不变 */ }
+    }
     let ok = 0, fail = 0, amt = 0, done = 0;
     updateStat({total, ok:0, fail:0, amount:0});
     // 诺诺必须串行（浏览器渲染），后端 nuonuoJSON 内部已有 4s 冷却
@@ -1615,7 +1631,7 @@ body.is-busy .btn-action::after{display:none}
     for (let i=0; i<urls.length; i++) {
       const u = urls[i];
       if (!isRunning) { fetched[i] = { err:new Error('已取消') }; continue; }
-      try { fetched[i] = { res: await fetchNuonuoFiles(u) }; }
+      try { fetched[i] = { res: await fetchNuonuoFiles(workUrls[i]) }; }
       catch (e) { fetched[i] = { err:e }; }
       // 立即输出这条 + 更新统计（不等全部跑完）
       const d = emitOne(u, fetched[i], i, urls.length);
@@ -1631,7 +1647,7 @@ body.is-busy .btn-action::after{display:none}
       for (const i of failedIdx) {
         if (!isRunning) break;
         try {
-          const res = await fetchNuonuoFiles(urls[i]);
+          const res = await fetchNuonuoFiles(workUrls[i]);
           fetched[i] = { res };
           // 之前已按失败输出并计入 fail，这里冲正并补记成功/金额
           fail--; ok++;
