@@ -640,6 +640,33 @@ body.is-busy .btn-action::after{display:none}
     return out;
   };
   const getRawUrls = () => extractUrls(urlList.value);
+
+  // 后端权威链接清单：后端是唯一解析方，前端不再用自己的正则结果去和后端对齐。
+  // 以前两侧正则不同（中文标点处理不一致），同一段输入会得到两份不同的 URL 列表，
+  // 金额缓存 key 对不上 -> 金额按 0 计；条数不同 -> 漏项。
+  // 现在：把原文交给后端解析，拿回权威清单（含 rid），后续一律用它。
+  let authItems = [];          // [{rid, idx, url, kind, source}]
+  const authUrls = () => authItems.map(it => it.url);
+
+  const syncAuthItems = async (rawText) => {
+    try {
+      const r = await fetch(SC('/api/classify'), {
+        method: 'POST',
+        headers: {'Content-Type':'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({urls: rawText}).toString()
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (!j || !Array.isArray(j.items) || !j.items.length) return null;
+      authItems = j.items;
+      return authItems;
+    } catch (e) {
+      return null;   // 校验接口失败不阻断主流程，回退前端自己的提取
+    }
+  };
+
+  // 取权威 URL 列表；没同步过就用前端自己的提取结果
+  const effectiveUrls = () => (authItems.length ? authUrls() : getRawUrls());
   const getFormats = () => {
     const f = [];
     if ($('dlPdf').checked) f.push('pdf');
