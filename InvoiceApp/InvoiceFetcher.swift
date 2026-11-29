@@ -806,7 +806,12 @@ class InvoiceFetcher {
         var xmlOK = false
         if let xd = xmlData, let text = String(data: xd, encoding: .utf8) {
             let info = parseXML(text)
-            for (k, v) in info { meta[k] = v }
+            let fileNameNo = meta["invoice_no"]   // 文件名里提取的发票号，别被 XML 的 NSNull 清掉
+            for (k, v) in info {
+                if k == "invoice_no", v is NSNull { continue }
+                meta[k] = v
+            }
+            if meta["invoice_no"] == nil { meta["invoice_no"] = fileNameNo ?? NSNull() }
             if !(meta["amount"] is Double) { meta["amount"] = NSNull() }
             xmlOK = meta["amount"] is Double
             if !metaOnly { files.append(InvoiceFile(fmt: "xml", url: base + ".xml" + querySuffix, data: xd)) }
@@ -1238,6 +1243,7 @@ class InvoiceFetcher {
         var okCount = 0
         for m in manifest {
             guard (m["error"] as? String ?? "").isEmpty else { continue }
+            if (m["skipped"] as? Bool) == true { continue }   // 跳过项不写明细
             let seq = m["seq"] as? Int ?? 0
             let amount = m["amount"] as? Double ?? 0
             total += amount
