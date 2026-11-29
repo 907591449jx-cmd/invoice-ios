@@ -524,11 +524,19 @@ class InvoiceFetcher {
 
     /// 纯 HTTP 取诺诺 JSON：跟跳转拿 paramList -> POST 接口 -> JSON。
     /// 抓包验证：paramList 需双重编码（! -> %2521），实测 9/9 成功、1.1s/条。
+    /// HTTP 通道全局节流：实测无间隔连打 48 条，第 30 条起 403；
+    /// 2s 间隔 29/30。用共享 throttle 自适应，避免「失败后才回退浏览器」白费一次请求。
+    // 固定 2s：实测连打 48 条第 30 条起 403；固定 2s 是 47/48，
+    // 自适应提速因 noteOK 反复降档反而只有 35/48。稳定性优先，不提速。
+    private static let httpThrottle = NuonuoThrottle(interval: 2.0, minInterval: 2.0, maxInterval: 2.0)
+
     func nuonuoJSONFast(_ url: String) -> [String: Any]? {
         guard let p = nuonuoParams(url) else { return nil }
         let (invId, taxNo) = p
         guard !invId.isEmpty, !taxNo.isEmpty else { return nil }
-        let r = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: nil)
+        let th = Self.httpThrottle
+        th.waitSlot()
+        let r = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: th)
         return r.json
     }
 
