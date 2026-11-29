@@ -36,6 +36,10 @@ class InvoiceFetcher {
     private let session: URLSession
     private let noRedirectSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
+    /// 跳板来源缓存：原始链接 -> (真实来源链接, 沿途 Cookie)
+    /// （分组限速要用：cha.php 原始 classify=direct，实际却是诺诺源站）
+    private var sourceCache: [String: (String, String)] = [:]
+    private let sourceLock = NSLock()
     private let nnAPI = "https://nnfp.jss.com.cn/sapi/scan2/getIvcDetailShow.do"
 
     init(work: URL) {
@@ -250,32 +254,76 @@ class InvoiceFetcher {
         return (code, loc, cookies)
     }
 
-    /// 手机端直接跟随重定向，拿到最终地址（最多 6 跳）。
+    /// 手机端跟随重定向，但**跳到能被识别的来源就停**（最多 6 跳）。
     ///
-    /// 用于 cha.php?oid= 这类查询页：它自己会 302 到真 PDF 地址，
-    /// 这里让系统 URLSession 在手机上把跳转走完，不依赖任何中转服务，
-    /// 也不需要「先探测再回传」—— 一步到位，不会因探测阶段超时而整批漏项。
+    /// 用于 cha.php?oid= 这类查询页。它自己会 302 到真正的发票来源：
+    ///   第 1 跳：bj.xpyhcd.cn/.../cha.php        （陌生站，classify=direct）
+    ///   第 2 跳：nnfp.jss.com.cn/6fqJDNycvG-15Nk9 （诺诺，classify=nuonuo）← 停在这里
+    ///   后续几跳最终落到 printQrcode?paramList=…（含 /scan-invoice，
+    ///   classify 特意排除 nuonuo），跟到底反而绕开了诺诺解析器。
     ///
-    /// 返回最终 URL；不是查询页（无跳转）时返回原地址。
-    func followToFinal(_ url: String, maxHops: Int = 6) -> String? {
+    /// 所以规则是：**每跳之后检查 classify，一旦是已知来源立刻停**，交给对应解析器。
+    /// 这样既不漏项（每条自己跑完），又不多跳（快），还避免二次请求。
+    ///
+    /// 返回 (停下的地址, 沿途收集的 Cookie 头)。Cookie 给诺诺解析器复用，
+    /// 它就不用把同一条链再跳一遍。
+    func followToSource(_ url: String, maxHops: Int = 6) -> (String, String)? {
+        // 直链不需要探测：不发请求、不进缓存（B 类 PDF 最快路径）
+        if kindOf(url: url) == "file" { return (url, "") }
+        // 命中缓存：分组探测过了，处理时直接复用，不重复请求跳板站
+        sourceLock.lock()
+        let hit = sourceCache[url]
+        sourceLock.unlock()
+        if let hit = hit { return hit }
+
         var current = url
+        var cookie = ""
         var visited: Set<String> = []
-        for _ in 0..<maxHops {
-            guard visited.insert(current).inserted else { return current }   // 死循环保护
-            guard let u = URL(string: current) else { return nil }
-            // 已是发票文件直链，不必再跳
-            if kindOf(url: current) == "file" { return current }
-            guard let hop = redirectLocation(current) else { return current }
-            let code = hop.0, loc = hop.1
-            // 200 且没有 Location：说明这个地址本身就是内容页，直接用
-            if code == 200 && loc.isEmpty { return current }
-            // 3xx 必须带 Location，否则无从继续
-            guard !loc.isEmpty else { return current }
-            guard let next = URL(string: loc, relativeTo: u)?.absoluteString else { return current }
-            if next == current { return current }
-            current = next
+        // 探测途中任一出口都要落缓存：记下「原始 URL -> 真实来源」
+        func finish(_ src: String) -> (String, String) {
+            sourceLock.lock(); sourceCache[url] = (src, cookie); sourceLock.unlock()
+            return (src, cookie)
         }
-        return current
+        for _ in 0..<maxHops {
+            guard visited.insert(current).inserted else { return finish(current) }  // 死循环保护
+            guard let u = URL(string: current) else { return nil }
+            // 已经是发票文件直链，不必再跳
+            if kindOf(url: current) == "file" { return (current, cookie) }
+            guard let hop = redirectLocation(current, cookie: cookie.isEmpty ? nil : cookie) else {
+                return finish(current)
+            }
+            let code = hop.0, loc = hop.1
+            if !hop.2.isEmpty {
+                cookie = hop.2.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+            }
+            // 200 且没有 Location：这个地址本身就是内容页
+            if code == 200 && loc.isEmpty { return finish(current) }
+            // 3xx 必须带 Location，否则无从继续
+            guard !loc.isEmpty else { return finish(current) }
+            guard let next = URL(string: loc, relativeTo: u)?.absoluteString else { return finish(current) }
+            if next == current { return finish(current) }
+            current = next
+            // 关键：这一跳已经是某个已知来源了（诺诺/昆仑/石化/OSS 直链），停！
+            // 再往后跳会落到 printQrcode 这类中间页，反而认不出正确解析器。
+            if classify(current) != "direct" { return finish(current) }
+        }
+        return finish(current)
+    }
+
+    /// 跳板链接的真实来源（带缓存）。
+    /// 分组限速要用它：cha.php 原始地址是陌生站，跟完才是诺诺，
+    /// 不看真实来源就会按「非诺诺」跑 6 路并发，把源站打爆。
+    func sourceOf(_ url: String) -> String {
+        // 直链不需要探测（省一次请求，速度不受影响）
+        if kindOf(url: url) == "file" { return url }
+        guard let (src, _) = followToSource(url) else { return url }
+        return src
+    }
+
+    /// 该链接最终会不会落到诺诺源站（跳板链接也算）
+    func isNuonuoSource(_ url: String) -> Bool {
+        if classify(url) == "nuonuo" { return true }
+        return classify(sourceOf(url)) == "nuonuo"
     }
 
     // MARK: - 统一取数
@@ -292,10 +340,14 @@ class InvoiceFetcher {
             // 手机端直接跟随它的 302 拿真 PDF 地址，不再「先探测再回传」，
             // 这样每条链接独立完成，不会因批量探测阶段超时被整批漏掉。
             if kindOf(url: url) == "query" {
-                if let finalURL = followToFinal(url) {
-                    if finalURL != url {
-                        if let rec = resolveKnown(url: finalURL, metaOnly: metaOnly, throttle: throttle) { return rec }
+                if let (srcURL, cookie) = followToSource(url), srcURL != url {
+                    // 跳到已知来源后交给对应解析器；诺诺链复用探测到的 cookie，
+                    // 不用把同一条链再跳一遍（快）
+                    if classify(srcURL) == "nuonuo" {
+                        if let rec = resolveNuonuo(url: srcURL, metaOnly: metaOnly, throttle: throttle,
+                                                   cookie: cookie) { return rec }
                     }
+                    if let rec = resolveKnown(url: srcURL, metaOnly: metaOnly, throttle: throttle) { return rec }
                 }
             }
             return resolveDirect(url: url, metaOnly: metaOnly)
@@ -316,8 +368,11 @@ class InvoiceFetcher {
 
     // MARK: - 诺诺
 
-    private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil) -> InvoiceRecord? {
-        guard let (invId, taxNo) = nuonuoParams(url) else { return nil }
+    /// cookie: 由 followToSource 探测跳板时顺带拿到的 Cookie，
+    /// 复用它就不用把同一条跳转链再走一遍（更快，也更不容易被源站限流）
+    private func resolveNuonuo(url: String, metaOnly: Bool, throttle: NuonuoThrottle? = nil,
+                               cookie: String = "") -> InvoiceRecord? {
+        guard let (invId, taxNo) = nuonuoParams(url, initialCookie: cookie) else { return nil }
         guard let json = nuonuoDetail(invId: invId, taxNo: taxNo, throttle: throttle) else { return nil }
         guard let data = json["data"] as? [String: Any],
               let iv = data["invoiceSimpleVo"] as? [String: Any] else { return nil }
@@ -350,9 +405,9 @@ class InvoiceFetcher {
         return InvoiceRecord(meta: meta, files: files, source: "nuonuo")
     }
 
-    private func nuonuoParams(_ url: String) -> (String, String)? {
+    private func nuonuoParams(_ url: String, initialCookie: String = "") -> (String, String)? {
         var cur = url
-        var cookie = ""
+        var cookie = initialCookie
         for _ in 0..<6 {
             guard let hop = redirectLocation(cur, cookie: cookie.isEmpty ? nil : cookie) else { return nil }
             let (code, loc, jar) = hop
