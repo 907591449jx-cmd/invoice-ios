@@ -963,6 +963,19 @@ class InvoiceRouter {
             // 实时统计：每处理完一条就累加，前端轮询时立即看到成功数/金额变化
             self.updateJob(jid) { j in
                 j.progress = ["done": done, "total": total]
+                // 实时日志：把刚完成的条目放进 live.recent，前端轮询时逐条输出链接
+                var recent = j.live["recent"] as? [[String: Any]] ?? []
+                recent.append([
+                    "url": urls[i],
+                    "seq": built["seq"] as? Int ?? i + 1,
+                    "error": built["error"] as? String ?? "",
+                    "amount": built["amount"] as? Double ?? 0,
+                    "skipped": built["skipped"] as? Bool ?? false,
+                    "invoice_no": built["invoice_no"] as? String ?? "",
+                    "files": (built["files"] as? [String]) ?? []
+                ])
+                if recent.count > 200 { recent.removeFirst(recent.count - 200) }
+                j.live["recent"] = recent
                 if (built["skipped"] as? Bool) == true {
                     j.live["skip"] = (j.live["skip"] as? Int ?? 0) + 1
                 } else if !(built["error"] as? String ?? "").isEmpty {
