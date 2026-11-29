@@ -849,7 +849,6 @@ class InvoiceRouter {
         // 链接在探测完成前就被跳过 -> 整批漏项；grp.wait 超时也不检查返回值，
         // 静默截断。现在：查询页由 fetcher.followToFinal 在解析时手机端直接
         // 跟随 302，每条自己跑完，成功或失败都产出结果。
-        let throttle = NuonuoThrottle()
         let recBox = RecordBox(count: total)
 
         // 先把要跳过的条目（重复链接 / 格式异常）直接落结果：
