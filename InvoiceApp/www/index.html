@@ -2086,31 +2086,41 @@ body.is-busy .btn-action::after{display:none}
   };
   // 失败项浏览器兜底：后端 HTTP 通道偶发失败（限流/临时错误）时，
   // 用浏览器的完整渲染环境重试一次，成功的补回 manifest 与统计。
+  // 失败链接补渲染：最多 3 轮，每轮只处理仍失败的；3 轮还不行就放弃并结束。
+  // 默认所有链接都应该是正常的，补渲染只是兜底，不无限重试。
   const rescueFailures = async (manifest) => {
-    const bad = manifest.filter(m => m.error && m.url && m.error !== '已取消' && m.error !== '链接格式异常');
-    if (!bad.length) return 0;
-    let saved = 0;
-    log('🔄 ' + bad.length + ' 条失败，尝试浏览器兜底…', 'info');
-    for (const m of bad) {
-      if (!isRunning && userCancelled) break;
-      try {
-        // 诺诺系：走浏览器取数 API（nuonuoJSON 内部已含 HTTP→浏览器兜底）
-        if (isNuonuoLink(m.url)) {
-          const info = await fetchNuonuoInfo(m.url);
-          const meta = info.meta || {};
-          const amt = Number(meta.amount);
-          if (isFinite(amt) && amt > 0) {
-            m.error = ''; m.amount = amt; m.invoice_no = meta.invoice_no;
-            m.buyer = meta.buyer; m.tax_id = meta.tax_id; m.seller = meta.seller;
-            m.files = Object.keys(info.files || {}).map(k => k.toUpperCase());
-            saved++;
-            log('  ✓ 浏览器兜底成功 ¥' + amt.toFixed(2) + ' ' + m.url, 'ok');
+    const ROUNDS = 3;
+    const pickBad = () => manifest.filter(m => m.error && m.url
+      && m.error !== '已取消' && m.error !== '链接格式异常');
+    if (!pickBad().length) return 0;
+    let savedTotal = 0;
+    for (let round = 1; round <= ROUNDS; round++) {
+      const bad = pickBad();
+      if (!bad.length) break;
+      log('🔄 第 ' + round + '/' + ROUNDS + ' 轮补渲染：' + bad.length + ' 条失败…', 'info');
+      let saved = 0;
+      for (const m of bad) {
+        if (!isRunning && userCancelled) break;
+        try {
+          if (isNuonuoLink(m.url)) {
+            const info = await fetchNuonuoInfo(m.url);
+            const meta = info.meta || {};
+            const amt = Number(meta.amount);
+            if (isFinite(amt) && amt > 0) {
+              m.error = ''; m.amount = amt; m.invoice_no = meta.invoice_no;
+              m.buyer = meta.buyer; m.tax_id = meta.tax_id; m.seller = meta.seller;
+              m.files = Object.keys(info.files || {}).map(k => k.toUpperCase());
+              saved++; savedTotal++;
+              log('  ✓ 补渲染成功 ¥' + amt.toFixed(2) + ' ' + m.url, 'ok');
+            }
           }
-        }
-      } catch (e) { /* 兜底失败就保留原错误 */ }
+        } catch (e) { /* 失败保留原错误，下一轮再试 */ }
+      }
+      if (saved) log('  🔄 第 ' + round + ' 轮挽回 ' + saved + ' 条', 'ok');
     }
-    if (saved) log('🔄 浏览器兜底挽回 ' + saved + ' 条', 'ok');
-    return saved;
+    const left = pickBad().length;
+    if (left) log('⏹ 补渲染 3 次仍有 ' + left + ' 条失败，结束处理（按失败计入结果，不再重试）', 'warn');
+    return savedTotal;
   };
 
   const backendProcess = async () => {
