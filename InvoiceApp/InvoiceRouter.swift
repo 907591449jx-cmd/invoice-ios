@@ -117,6 +117,10 @@ class InvoiceRouter {
             if let blocked = licenseBlocked(email) { return blocked }
             return downloadAPI(String(p.dropFirst("/api/download/".count)), email: email)
         }
+        if p == "/api/nuonuo/files" && req.method == "POST" {
+            if let blocked = licenseBlocked(email) { return blocked }
+            return nuonuoFilesAPI(req)
+        }
         if p == "/api/pdf2jpg" && req.method == "POST" { return pdf2jpgAPI(req) }
         if p.hasPrefix("/api/kunlun_zip") && req.method == "POST" { return kunlunZipAPI(req) }
         if p == "/api/library" && req.method == "GET" { return libraryList(email: email) }
@@ -784,6 +788,33 @@ class InvoiceRouter {
 
     /// 批量校验：解析输入并报告每条链接的类型与可用性
     /// 后端唯一权威解析（前端不再自己提取），返回逐条明细，前端据此做预检提示
+    /// 诺诺浏览器渲染取数：返回文件 URL 与元数据，交给前端直连下载/转图/打包。
+    /// 后端只做「拿 JSON」这一步（必须在 App 内用 WKWebView，前端无法开子 WebView）。
+    private func nuonuoFilesAPI(_ req: HTTPReq) -> HTTPResp {
+        let raw = req.headers["content-type"]?.contains("json") == true
+            ? (jsonBody(req)["url"] as? String ?? "") : formValue(req, "url")
+        guard !raw.isEmpty else { return .json(["ok": false, "error": "缺少链接"], status: 400) }
+        guard let j = self.fetcher.nuonuoJSON(raw),
+              let data = j["data"] as? [String: Any],
+              let iv = data["invoiceSimpleVo"] as? [String: Any] else {
+            return .json(["ok": false, "error": "浏览器渲染未取到发票数据"])
+        }
+        var files: [String: String] = [:]
+        for (fmt, key) in [("pdf", "url"), ("ofd", "ofdDownloadUrl"), ("xml", "xmlUrl"), ("jpg", "imgUrl")] {
+            if let u = iv[key] as? String, !u.isEmpty { files[fmt] = u }
+        }
+        let meta: [String: Any] = [
+            "invoice_no": iv["fphm"] ?? iv["id"] ?? NSNull(),
+            "amount": iv["orderTotal"] ?? NSNull(),
+            "date": iv["invoiceDate"] ?? "",
+            "seller": iv["saleName"] ?? "",
+            "seller_tax_id": iv["saleTaxNum"] ?? iv["saleTaxNo"] ?? "",
+            "buyer": iv["buyername"] ?? "",
+            "tax_id": iv["buyerTaxNum"] ?? iv["buyerTaxNo"] ?? ""
+        ]
+        return .json(["ok": true, "files": files, "meta": meta])
+    }
+
     private func classifyAPI(_ req: HTTPReq) -> HTTPResp {
         let raw = req.headers["content-type"]?.contains("json") == true ? (jsonBody(req)["urls"] as? String ?? "") : formValue(req, "urls")
         let items = self.fetcher.parseItems(raw)
