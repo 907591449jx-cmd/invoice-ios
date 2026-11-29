@@ -1649,11 +1649,14 @@ body.is-busy .btn-action::after{display:none}
     }
     dlFiles.push(res);
     log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
-    const fmts = ['pdf','xml','ofd','jpg'].filter(k => want[k] && res.files[k]).map(k => k.toUpperCase());
-    if (fmts.length) log('    格式：' + fmts.join('、'), 'info');
+    ['pdf','xml','ofd','jpg'].forEach(k => {
+      if (!want[k] || !res.files[k]) return;
+      const nm = (res.files[k] && res.files[k].name) ? String(res.files[k].name) : '';
+      log(k.toUpperCase() + ': ' + nm, 'info');
+    });
     const a = res.amount;
     let add = 0;
-    if (a != null) { add = a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
+    if (a != null) { add = a; amountCache[u] = a; log('¥' + a.toFixed(2), 'amt'); }
     else amountCache[u] = 0;
     const key = res.buyer || '未识别购买方';
     if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
@@ -2155,10 +2158,18 @@ body.is-busy .btn-action::after{display:none}
             while (shownRecent < recent.length) {
               const m = recent[shownRecent++];
               if (m.skipped) continue;
-              if (m.error) log('  ✗ ' + (m.url || '') + ' ' + m.error, 'err');
-              else {
-                log('  ✓ ' + (m.url || '') + (m.amount ? ' ¥' + Number(m.amount).toFixed(2) : ''), 'ok');
-                if (m.files && m.files.length) log('    格式：' + m.files.join('、'), 'info');
+              const idx = m.seq || shownRecent;
+              const tot = ((st.progress && st.progress.total) | 0) || recent.length;
+              if (m.error) {
+                log('❌ [' + idx + '/' + tot + '] ' + (m.url || ''), 'err');
+                log('   ' + m.error, 'err');
+              } else {
+                log('📥 [' + idx + '/' + tot + '] ' + (m.url || ''), 'info');
+                const nm = m.names || {};
+                const keys = ['PDF','XML','OFD','JPG'].filter(k => nm[k]);
+                if (keys.length) keys.forEach(k => log(k + ': ' + nm[k], 'info'));
+                else if (m.files && m.files.length) log('格式：' + m.files.join('、'), 'info');
+                if (m.amount) log('¥' + Number(m.amount).toFixed(2), 'amt');
               }
             }
           }
