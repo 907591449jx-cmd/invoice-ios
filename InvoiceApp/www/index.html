@@ -468,12 +468,13 @@ body.is-busy .btn-action::after{display:none}
     try {
       const r = await fetch(SC('/api/license/info'), { credentials: 'same-origin' });
       const j = await r.json();
-      const bar = $('trialBar');
+      const bar = document.getElementById('trialBar');
       if (!bar) return;
       const link = bar.querySelector('b');
       if (j.activated) {
         if (j.permanent) { bar.classList.remove('show'); return; }
-        $('trialText').textContent = '已激活 · 剩余 ' + j.days_left + ' 天';
+        const tt = document.getElementById('trialText');
+        if (tt) tt.textContent = '已激活 · 剩余 ' + j.days_left + ' 天';
         if (link) link.textContent = '查看';
         bar.classList.add('live');
         bar.classList.add('show');
@@ -482,7 +483,8 @@ body.is-busy .btn-action::after{display:none}
       bar.classList.remove('live');
       if (link) link.textContent = '去激活';
       if (j.trial_days_left > 0) {
-        $('trialText').textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
+        const tt = document.getElementById('trialText');
+        if (tt) tt.textContent = '试用中 · 剩余 ' + j.trial_days_left + ' 天';
         bar.classList.add('show');
       }
     } catch (e) { /* 读不到就不显示，不影响主流程 */ }
@@ -1962,6 +1964,9 @@ body.is-busy .btn-action::after{display:none}
     if (!urls.length) return log('请先输入有效的发票链接', 'err');
     logBox.innerHTML = ''; $('buyerSummary').innerHTML = '';
     buyerStats.clear(); titleGroups.clear();
+    // 合计是独立流程，清掉上次「开始处理」遗留的失败清单与重试按钮
+    lastFailedUrls = [];
+    const rbClear = $('btnRetry'); if (rbClear) rbClear.style.display = 'none';
     log('💰 开始金额统计（共 ' + urls.length + ' 条）', 'info'); startTimer();
     const kunlun = urls.filter(isKunlun), others = urls.filter(u => !isKunlun(u));
     let total = 0, ok = 0, fail = 0;
