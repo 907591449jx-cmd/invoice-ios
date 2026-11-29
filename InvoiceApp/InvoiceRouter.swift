@@ -734,7 +734,9 @@ class InvoiceRouter {
         out["_files"] = dl.map { ["fmt": $0.fmt, "url": $0.url, "data": $0.data?.base64EncodedString() ?? ""] as [String: Any] }
         out["_needJpg"] = needJpg
         // 部分格式缺失：记下来告诉用户（前端会显示「未提供 XX」）
-        let missingFmts = wanted.subtracting(Set(kept.map { norm($0.fmt) })).sorted()
+        // 勾了 JPG 但源站没有时，落盘阶段会用 PDF 转出，不算缺失
+        let effective = needJpg ? wanted.union(["jpg"]) : wanted
+        let missingFmts = effective.subtracting(Set(kept.map { norm($0.fmt) })).sorted()
         if !missingFmts.isEmpty { out["missing"] = missingFmts }
         // 一个所选格式都没有、也不能转图 → 判失败，避免「没文件的票」算成功。
         // 注意：解析阶段完全没拿到文件的情况已在上面用 rec.error 拦掉，
@@ -999,7 +1001,19 @@ class InvoiceRouter {
                     if let rec = rec {
                         let built = self.buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
                                                     kind: items[i].kind, rec: rec, wanted: wanted)
-                        if (built["error"] as? String ?? "").isEmpty { recBox.set(i, built) }
+                        if (built["error"] as? String ?? "").isEmpty {
+                            let wasFailed = !((recBox.get(i)?["error"] as? String ?? "").isEmpty)
+                            recBox.set(i, built)
+                            // 首轮失败已计入 live.fail，重试成功要冲正并累加成功/金额
+                            if wasFailed {
+                                updateJob(jid) { j in
+                                    j.live["fail"] = max(0, (j.live["fail"] as? Int ?? 0) - 1)
+                                    j.live["ok"] = (j.live["ok"] as? Int ?? 0) + 1
+                                    j.live["amount"] = (j.live["amount"] as? Double ?? 0)
+                                        + (built["amount"] as? Double ?? 0)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1023,7 +1037,9 @@ class InvoiceRouter {
         var saved = manifest
         var seqCounter = 0
         for i in 0..<saved.count {
-            if (saved[i]["error"] as? String ?? "").isEmpty {
+            if (saved[i]["skipped"] as? Bool) == true {
+                saved[i].removeValue(forKey: "seq")
+            } else if (saved[i]["error"] as? String ?? "").isEmpty {
                 seqCounter += 1
                 saved[i]["seq"] = seqCounter
             } else {
@@ -1031,6 +1047,14 @@ class InvoiceRouter {
             }
         }
         let packed = self.fetcher.saveAndPack(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
+        if packed == nil {
+            // 打包失败：不能把没有对应 zip 的 token 交给前端（否则按钮亮了却下不到东西）
+            for i in 0..<saved.count {
+                if (saved[i]["error"] as? String ?? "").isEmpty {
+                    saved[i]["error"] = FetchError.saveFailed
+                }
+            }
+        }
         // 前端要的 manifest：去掉内部 _files
         var publicManifest: [[String: Any]] = []
         for var m in saved {
@@ -1052,7 +1076,7 @@ class InvoiceRouter {
         }
         updateJob(jid) { j in
             j.state = "done"
-            j.result = ["token": token,
+            j.result = ["token": packed == nil ? "" : token,
                         "summary": ["total": publicManifest.count, "ok": ok, "fail": fail,
                                     "skip": skipped, "amount": amount],
                         "cancelled": jobCancelled(jid),
