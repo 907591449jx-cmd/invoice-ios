@@ -38,7 +38,10 @@ struct WebView: UIViewRepresentable {
         wv.scrollView.bounces = false
         wv.navigationDelegate = context.coordinator
         if let url = URL(string: "http://127.0.0.1:8766/") {
-            wv.load(URLRequest(url: url))
+            // 装新包必须跑新 HTML：清缓存 + 强制忽略本地缓存。
+            // 否则老页面会被 WKWebView 缓存继续执行（改完像没生效、处理完还跑秒）。
+            URLCache.shared.removeAllCachedResponses()
+            wv.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
         }
         return wv
     }
