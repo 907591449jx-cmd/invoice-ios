@@ -956,9 +956,14 @@ class InvoiceRouter {
             } else {
                 r = self.fetcher.resolve(url: urls[i], throttle: nil, wanted: wanted)
             }
-            let built = self.buildRecord(idx: i + 1, rid: items[i].rid,
+            var built = self.buildRecord(idx: i + 1, rid: items[i].rid,
                                          url: urls[i], kind: items[i].kind,
                                          rec: r, wanted: wanted)
+            // 边处理边落盘：这一条的格式文件当场下载并写进手机目录，
+            // 收尾就只剩改名 + 写明细，「全部链接处理完」= 汇总和打包都立刻可用。
+            var one = [built]
+            self.fetcher.saveItem(record: &one[0], out: out, saveFmts: wanted, byBuyer: byBuyer)
+            built = one[0]
             let done = recBox.put(i, built)
             // 实时统计：每处理完一条就累加，前端轮询时立即看到成功数/金额变化
             self.updateJob(jid) { j in
@@ -1068,8 +1073,12 @@ class InvoiceRouter {
                     let rec = self.fetcher.resolve(url: urls[i], throttle: isNuonuo ? throttle : nil,
                                                    wanted: wanted)
                     if let rec = rec {
-                        let built = self.buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
+                        var built = self.buildRecord(idx: i + 1, rid: items[i].rid, url: urls[i],
                                                     kind: items[i].kind, rec: rec, wanted: wanted)
+                        // 重试成功也要当场落盘，否则这条没有文件，收尾会被判成保存失败
+                        if (built["error"] as? String ?? "").isEmpty {
+                            self.fetcher.saveItem(record: &built, out: out, saveFmts: wanted, byBuyer: byBuyer)
+                        }
                         if (built["error"] as? String ?? "").isEmpty {
                             let wasFailed = !((recBox.get(i)?["error"] as? String ?? "").isEmpty)
                             recBox.set(i, built)
@@ -1115,7 +1124,7 @@ class InvoiceRouter {
                 saved[i].removeValue(forKey: "seq")
             }
         }
-        let savedOK = self.fetcher.saveFiles(token: token, manifest: &saved, out: out, saveFmts: wanted, byBuyer: byBuyer)
+        let savedOK = self.fetcher.finalizeFiles(manifest: &saved, out: out)
         if !savedOK {
             // 打包失败：不能把没有对应 zip 的 token 交给前端（否则按钮亮了却下不到东西）
             for i in 0..<saved.count {
@@ -1128,6 +1137,7 @@ class InvoiceRouter {
         var publicManifest: [[String: Any]] = []
         for var m in saved {
             m.removeValue(forKey: "_files")
+            m.removeValue(forKey: "_paths")     // 内部字段（真实落盘路径），不外泄
             m.removeValue(forKey: "_needJpg")   // 内部字段，不外泄
             publicManifest.append(m)
         }
