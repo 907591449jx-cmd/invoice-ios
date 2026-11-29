@@ -156,6 +156,7 @@ body{padding-bottom:calc(104px + var(--safe-bottom))}
 .sc span{font-size:11px;color:var(--ink-3);letter-spacing:.2px}
 .c-ink{color:var(--ink)}
 .c-ok{color:var(--green)}
+.c-skip{color:var(--warn,#c98a00)}
 .c-fail{color:var(--red)}
 .stats .sc-right{margin-left:auto;display:flex;align-items:baseline;gap:6px;flex:none}
 .stat-amount-value{font-size:15px;font-weight:650;letter-spacing:-.3px;color:var(--blue);font-variant-numeric:tabular-nums}
@@ -389,6 +390,7 @@ body.is-busy .btn-action::after{display:none}
       <div class="sc"><b class="c-ink" id="statTotal">0</b><span>总计</span></div>
       <div class="sc"><b class="c-ok" id="statOk">0</b><span>成功</span></div>
       <div class="sc"><b class="c-fail" id="statFail">0</b><span>失败</span></div>
+      <div class="sc"><b class="c-skip" id="statSkip">0</b><span>跳过</span></div>
       <span class="sc-right">
         <span class="stat-amount-value" id="statAmount">¥0.00</span>
         <span class="time-badge" id="statTime">--</span>
@@ -710,6 +712,7 @@ body.is-busy .btn-action::after{display:none}
     $('statTotal').textContent = n(s.total);
     $('statOk').textContent = n(s.ok);
     $('statFail').textContent = n(s.fail);
+  $('statSkip').textContent = n(s.skip);
     $('statAmount').textContent = '¥' + n(s.amount).toFixed(2);
     fill.style.width = (n(s.total) ? Math.round((n(s.ok)+n(s.fail))/n(s.total)*100) : 0) + '%';
     updateLinkCount();
@@ -1791,11 +1794,14 @@ body.is-busy .btn-action::after{display:none}
       currentJob = null;
       token = data.token;
       updateStat(data.summary); await renderResults(data.manifest);
+      const skipN = data.summary.skip || 0;
+      const skipTxt = skipN ? ' / 跳过 ' + skipN : '';
       if (data.cancelled) {
         log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
-            + ' 条，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
+            + ' 条' + skipTxt + '，金额 ¥' + data.summary.amount.toFixed(2) + '，可直接打包已完成的', 'warn');
       } else {
-        log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
+        log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail
+            + skipTxt + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
       }
       btnPack.disabled = false;
       stopTimer(); setRunning(false);
@@ -1804,13 +1810,27 @@ body.is-busy .btn-action::after{display:none}
   };
   const renderResults = async (manifest) => {
     lastFailedUrls = [];
+    // 失败原因归类：让用户一眼看出哪类问题最多（网络/失效/源站拒绝/格式…）
+    const failReasons = new Map();
+    const bumpReason = (why) => {
+      const k = String(why || '').split('（')[0].split('：')[0] || '未知';
+      failReasons.set(k, (failReasons.get(k) || 0) + 1);
+    };
+    lastFailedUrls = [];
     for (const m of manifest) {
+      // 跳过：重复链接 / 格式异常 / 用户取消 —— 不算失败，单独一类
+      if (m.skipped) {
+        const why = m.skip_reason || '已跳过';
+        log('  ⏭ 第 ' + m.idx + ' 条 [跳过] ' + why, 'warn');
+        continue;
+      }
       if (m.error) {
         // 「已取消」是用户主动停的，不算失败，不进重试清单
         if (m.url && m.error !== '已取消') lastFailedUrls.push(m.url);
         // 类型标识：查询链接要跟随跳转（慢），直链直接下（快）
         const kindTag = m.kind === 'query' ? '查询' : (m.kind === 'file' ? '直链' : '');
         log('  ✗ 第 ' + m.idx + ' 条 ' + (kindTag ? '[' + kindTag + '] ' : '') + '[' + (m.source||'') + '] ' + m.error, 'err');
+        bumpReason(m.error);
         continue;
       }
       // 编号统一用 seq（成功序，与文件名、明细表一致）；旧响应没有 seq 时退回 idx
@@ -1830,6 +1850,11 @@ body.is-busy .btn-action::after{display:none}
     if (rb) {
       rb.style.display = lastFailedUrls.length ? 'inline-block' : 'none';
       rb.textContent = lastFailedUrls.length ? ('重试失败 ' + lastFailedUrls.length + ' 张') : '重试失败';
+    }
+    if (failReasons.size) {
+      const parts = [...failReasons.entries()].sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => k + '×' + v);
+      log('  失败原因：' + parts.join('、'), 'warn');
     }
     renderBuyerSummary();
     await reportBuyerInfo();
