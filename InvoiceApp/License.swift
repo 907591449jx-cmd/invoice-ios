@@ -372,6 +372,21 @@ final class RevokeFetchBox {
         return list
     }
 
+    /// 撤销成功后立刻把 id 写进本机缓存（不等 1 小时节流、不用重启）。
+    /// 这样本机马上就能识别出这张卡已撤销。
+    static func markRevokedLocally(_ id: String, note: String = "") {
+        guard !id.isEmpty else { return }
+        revokeLock.lock()
+        defer { revokeLock.unlock() }
+        var list = revokedList()
+        if list.contains(where: { ($0["id"] as? String) == id }) { return }
+        list.append(["id": id, "t": Int(Date().timeIntervalSince1970),
+                     "note": String(note.prefix(60))])
+        guard let out = try? JSONSerialization.data(withJSONObject: ["v": 1, "revoked": list]) else { return }
+        try? out.write(to: revokeCacheFile)
+    }
+
+
     /// 卡密是否已被撤销
     static func isRevoked(_ id: String) -> Bool {
         guard !id.isEmpty else { return false }
