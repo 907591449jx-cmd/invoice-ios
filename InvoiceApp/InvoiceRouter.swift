@@ -957,11 +957,19 @@ class InvoiceRouter {
             let why = rec["error"] as? String ?? ""
             return retryable(why)
         }
-        if !retryList.isEmpty {
-            // 重试也并发（原来串行 + 每条 0.25s sleep，失败多时尾部极慢）
+        // 最多重试 3 轮：每轮只挑仍失败且可能恢复的，成功就停。
+        // 用户要求「有失败没提取到的自动重试 3 次」——诺诺浏览器内部也重试 3 次，
+        // 这里是整条链路层面的兜底（覆盖 PDF 下载抖动、跨来源瞬时故障）。
+        for round in 1...3 {
+            let pending = retryList.filter { i in
+                guard let rec = recBox.get(i) else { return true }
+                return !(rec["error"] as? String ?? "").isEmpty
+            }
+            if pending.isEmpty { break }
+            if round > 1 { Thread.sleep(forTimeInterval: 0.5 * Double(round - 1)) }
             let sem = DispatchSemaphore(value: 4)
             let grp = DispatchGroup()
-            for i in retryList {
+            for i in pending {
                 sem.wait(); grp.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { sem.signal(); grp.leave() }
