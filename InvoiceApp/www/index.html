@@ -774,7 +774,20 @@ body.is-busy .btn-action::after{display:none}
     try { urlList.value = await navigator.clipboard.readText(); syncPh(); updateStat(); log('粘贴完成', 'info'); }
     catch(e) { log('请手动粘贴（浏览器限制了剪贴板权限）', 'err'); }
   };
-  window.clearUrls = () => { urlList.value=''; syncPh(); resetAll(); };
+  // 清空 = 软重启：切断正在跑的任务（前端标记 + 后端 cancel + 计时器），再清 UI。
+  window.clearUrls = () => {
+    userCancelled = true;                       // 前端各流程循环会据此 break
+    isRunning = false;                          // 立刻松按钮，不再依赖流程收尾
+    if (timerId) stopTimer();
+    const job = currentJob;
+    currentJob = null;
+    if (job) fetch(SC('/api/process/cancel/' + encodeURIComponent(job)), { method:'POST' }).catch(() => {});
+    const bc = $('btnCancel'); if (bc) { bc.style.display='none'; bc.disabled=false; bc.textContent='取消'; }
+    document.body.classList.remove('is-busy');
+    btnStart.disabled = false;
+    urlList.value=''; authItems=[]; syncPh(); resetAll();
+    log('已清空：正在进行的任务已切断', 'warn');
+  };
   window.organizeUrls = () => {
     const raw = String(urlList.value || '');
     const glued = /[^\s?=&%\/'"()](?=https?:\/\/)/i.test(raw) || /\.zip(?=[^\s])/i.test(raw);
@@ -2002,6 +2015,35 @@ body.is-busy .btn-action::after{display:none}
       add('   • ' + k + ' ｜ ' + buyerStats.get(k).count + ' 张 ｜ ¥' + buyerStats.get(k).amount.toFixed(2)); br();
     }
   };
+  // 失败项浏览器兜底：后端 HTTP 通道偶发失败（限流/临时错误）时，
+  // 用浏览器的完整渲染环境重试一次，成功的补回 manifest 与统计。
+  const rescueFailures = async (manifest) => {
+    const bad = manifest.filter(m => m.error && m.url && m.error !== '已取消' && m.error !== '链接格式异常');
+    if (!bad.length) return 0;
+    let saved = 0;
+    log('🔄 ' + bad.length + ' 条失败，尝试浏览器兜底…', 'info');
+    for (const m of bad) {
+      if (!isRunning && userCancelled) break;
+      try {
+        // 诺诺系：走浏览器取数 API（nuonuoJSON 内部已含 HTTP→浏览器兜底）
+        if (isNuonuoLink(m.url)) {
+          const info = await fetchNuonuoInfo(m.url);
+          const meta = info.meta || {};
+          const amt = Number(meta.amount);
+          if (isFinite(amt) && amt > 0) {
+            m.error = ''; m.amount = amt; m.invoice_no = meta.invoice_no;
+            m.buyer = meta.buyer; m.tax_id = meta.tax_id; m.seller = meta.seller;
+            m.files = Object.keys(info.files || {}).map(k => k.toUpperCase());
+            saved++;
+            log('  ✓ 浏览器兜底成功 ¥' + amt.toFixed(2) + ' ' + m.url, 'ok');
+          }
+        }
+      } catch (e) { /* 兜底失败就保留原错误 */ }
+    }
+    if (saved) log('🔄 浏览器兜底挽回 ' + saved + ' 条', 'ok');
+    return saved;
+  };
+
   const backendProcess = async () => {
     // 先让后端做权威解析（同一段文本 -> 唯一一份链接清单），后续全程用它的 url
     const rawText = urlList.value;
@@ -2071,9 +2113,21 @@ body.is-busy .btn-action::after{display:none}
       }
       currentJob = null;
       token = data.token;
-      updateStat(data.summary); await renderResults(data.manifest);
+      // 失败项浏览器兜底（带 try 保护，绝不影响收尾）
+      try {
+        const saved = await rescueFailures(data.manifest || []);
+        if (saved) {
+          const okN = (data.manifest || []).filter(m => !m.error && !m.skipped).length;
+          const amtN = (data.manifest || []).reduce((a, m) => a + (Number(m.amount) || 0), 0);
+          data.summary = Object.assign({}, data.summary, { ok: okN, fail: data.summary.fail - saved, amount: amtN });
+          updateStat(data.summary);
+        }
+      } catch(e) { /* 兜底异常不影响主流程 */ }
+      updateStat(data.summary);
+      // 收尾先做：不等 renderResults（它逐条渲染 + 抬头对比，卡住会导致按钮灰、计时跑）
       btnPack.disabled = false;
       stopTimer(); setRunning(false);
+      renderResults(data.manifest).catch(() => {});
       // 完成文案放最后：打包按钮亮了、计时停了，才说「完成」
       if (data.cancelled) {
         log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
