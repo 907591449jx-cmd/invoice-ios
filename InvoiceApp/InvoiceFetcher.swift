@@ -102,7 +102,8 @@ class InvoiceFetcher {
         for (lineNo, rawLine) in lines.enumerated() {
             let ns = rawLine as NSString
             if ns.length == 0 { continue }
-            var found: [(Int, String)] = []
+            // (位置, 规范化 URL, 原始命中文本)
+            var found: [(Int, String, String)] = []
             var covered: [NSRange] = []
 
             func trimTail(_ s: String) -> String {
@@ -115,8 +116,9 @@ class InvoiceFetcher {
             // 1) 带协议的链接
             if let re = try? NSRegularExpression(pattern: withSchema, options: []) {
                 for m in re.matches(in: rawLine, range: NSRange(location: 0, length: ns.length)) {
-                    let u = normalizeScheme(trimTail(ns.substring(with: m.range)))
-                    if !u.isEmpty { found.append((m.range.location, u)) }
+                    let rawText = trimTail(ns.substring(with: m.range))
+                    let u = normalizeScheme(rawText)
+                    if !u.isEmpty { found.append((m.range.location, u, rawText)) }
                     covered.append(m.range)
                 }
             }
@@ -126,17 +128,18 @@ class InvoiceFetcher {
                     if covered.contains(where: { NSIntersectionRange($0, m.range).length > 0 }) { continue }
                     let raw = stripListNumber(trimTail(ns.substring(with: m.range)))
                     guard !raw.isEmpty else { continue }
-                    found.append((m.range.location, normalizeScheme("https://" + raw)))
+                    found.append((m.range.location, normalizeScheme("https://" + raw), raw))
                 }
             }
             // 行内按出现位置排序
             found.sort { $0.0 < $1.0 }
-            for (_, u) in found {
+            for (_, u, rawText) in found {
                 // 同一链接重复出现只算一条（与原行为一致），但保留首次出现的序号
                 if seen.contains(u) { continue }
                 seen.insert(u)
+                // raw 存原始命中文本：金额查询用它做 key，前端用哪种形式都能命中
                 out.append(LinkItem(rid: "L\(out.count + 1)", idx: out.count + 1,
-                                    url: u, raw: u, kind: kindOf(url: u)))
+                                    url: u, raw: rawText, kind: kindOf(url: u)))
             }
         }
         return out
