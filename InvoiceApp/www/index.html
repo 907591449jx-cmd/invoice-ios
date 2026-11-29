@@ -2172,9 +2172,9 @@ body.is-busy .btn-action::after{display:none}
             // 停滞守护：4 分钟没有任何新结果，主动让服务端结束本批（超时项按失败计），
             // 避免「还剩几条」永远卡着、秒表一直跑。
             if (done !== lastDone) { lastDone = done; lastMoveAt = Date.now(); }
-            if (!askedStop && !ended && Date.now() - lastMoveAt > 240000) {
+            if (!askedStop && !ended && Date.now() - lastMoveAt > 60000) {
               askedStop = true;
-              log('⏳ 有链接长时间无响应，已请求服务端结束本批（已完成的仍可打包）…', 'warn');
+              log('⏳ 60 秒没有新结果，已请求服务端结束本批（已完成的仍可打包）…', 'warn');
               fetch(SC('/api/process/cancel/' + encodeURIComponent(job)), { method:'POST' }).catch(() => {});
             }
           }
@@ -2191,6 +2191,15 @@ body.is-busy .btn-action::after{display:none}
               const tot = ((st.progress && st.progress.total) | 0) || recent.length;
               logItem({ idx, total: tot, url: m.url, names: m.names, formats: m.files,
                         amount: m.amount, buyer: m.buyer, taxId: m.tax_id, error: m.error });
+              // 边处理边累计购买方/税号/金额：链接跑完就能直接出汇总，不用等后端收尾
+              if (!m.error) {
+                const key = m.buyer || m.seller || '未识别购买方';
+                if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
+                const bs = buyerStats.get(key);
+                bs.count++; if (m.amount) bs.amount += Number(m.amount);
+                if (m.tax_id) bs.taxIds.add(m.tax_id);
+                addTitlePair(key, m.tax_id, m.amount);
+              }
             }
           }
           // ===== 核心：所有链接都出结果了，就是结束了 =====
@@ -2204,8 +2213,14 @@ body.is-busy .btn-action::after{display:none}
             ended = true;
             finishRun(true);
             const okN = (st.live && st.live.ok) | 0, failN = (st.live && st.live.fail) | 0;
-            log('✅ 全部 ' + totalN + ' 条链接处理完毕（成功 ' + okN + ' / 失败 ' + failN
-                + '），正在汇总结果…', 'ok');
+            const amtN = Number((st.live && st.live.amount) || 0);
+            // 链接全部跑完就当场出结果：统计、购买方面板、完成文案一次到位。
+            // 后端后续的改名/写明细不影响展示，token 一到打包按钮即可用。
+            updateStat({ total: totalN, ok: okN, fail: failN, skip: skipN, amount: amtN });
+            renderBuyerSummary();
+            reportBuyerInfo();   // 购买方汇总行在「处理完成」之前，与你给的模板顺序一致
+            log('✅ 处理完成！成功 ' + okN + ' / 失败 ' + failN
+                + '，总金额 ¥' + amtN.toFixed(2) + '，点「打包下载」保存', 'ok');
           }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); finishRun(false); return null; }
@@ -2228,6 +2243,8 @@ body.is-busy .btn-action::after{display:none}
       //   3) 抬头库对比 → 日志最下面显示购买方统计（与中石油一致）
       (async () => {
         const manifest = data.manifest || [];
+        // 实时阶段已累计过购买方统计，重建前清空，避免张数/金额翻倍
+        buyerStats.clear(); titleGroups.clear();
         try {
           const saved = await rescueFailures(manifest);
           if (saved) {
@@ -2239,11 +2256,12 @@ body.is-busy .btn-action::after{display:none}
         // 定稿渲染：跳过已在实时日志显示过的成功项，只补统计与失败归类
         // renderResults 内部已经做了「购买方明细 + 抬头库对比 + 购买方统计面板」，
         // 这里只补最后一行完成文案，避免抬头对比跑两遍、统计打印两次。
-        try { await renderResults(manifest, true); } catch(e) {}
+        try { await renderResults(manifest, true, ended); } catch(e) {}
         if (data.cancelled) {
           log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
               + ' 条，可直接打包已完成的', 'warn');
-        } else {
+        } else if (!ended) {
+          // 只有「没走实时汇总」的路径（例如后端秒回）才在这里补完成文案
           log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail
               + '，总金额 ¥' + data.summary.amount.toFixed(2) + '，点「打包下载」保存', 'ok');
         }
@@ -2251,7 +2269,7 @@ body.is-busy .btn-action::after{display:none}
       return data;
     } catch(e) { log('请求出错：' + e.message, 'err'); finishRun(false); return null; }
   };
-  const renderResults = async (manifest, liveShown) => {
+  const renderResults = async (manifest, liveShown, skipBuyer) => {
     lastFailedUrls = [];
     // 失败原因归类：让用户一眼看出哪类问题最多（网络/失效/源站拒绝/格式…）
     const failReasons = new Map();
@@ -2309,8 +2327,8 @@ body.is-busy .btn-action::after{display:none}
         .map(([k, v]) => k + '×' + v);
       log('  失败原因：' + parts.join('、'), 'warn');
     }
-    renderBuyerSummary();
-    await reportBuyerInfo();
+    // 实时阶段已经出过购买方结果时不再重复打印（skipBuyer）
+    if (!skipBuyer) { renderBuyerSummary(); await reportBuyerInfo(); }
   };
 
   // ============ 取消 / 重试失败 ============
