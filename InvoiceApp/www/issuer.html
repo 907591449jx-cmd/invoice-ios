@@ -443,8 +443,13 @@ textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
       title: '配置 GitHub Token',
       desc: (why ? why + '\n\n' : '')
         + '撤销会以你的名义在仓库建一个 Issue，由仓库自动写入黑名单。'
-        + '所以只需要能建 Issue 的权限：classic PAT 勾 public_repo 即可'
-        + '（细粒度 token 给 Issues: Read and write 权限）。只存本机安全区，不上传。',
+        + '所以只需要能建 Issue + 写文件的权限。'
+        + '推荐用细粒度令牌（可设「不过期」，且只授权这一个仓库）：'
+        + '\nhttps://github.com/settings/personal-access-tokens/new'
+        + '\n· Repository access 选 Only select repositories → invoice-ios'
+        + '· Repository permissions 勾 Contents: Read and write、Issues: Read and write'
+        + '\n令牌只存本机安全区，不上传。'
+        + '（令牌过期不影响已撤销的卡，也不影响签发，只有新增撤销需要它）',
       input: true, placeholder: 'ghp_ 开头'
     });
     if (!token) { load(); return; }
