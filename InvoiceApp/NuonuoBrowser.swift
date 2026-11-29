@@ -14,7 +14,7 @@ final class NuonuoBrowser {
     /// 串行 0.4s/张稳定。稳定性优先，不提速。
     private let gate = DispatchSemaphore(value: 1)
 
-    /// 取数：串行 + 每张之间 3s 冷却（稳定与速度折中）。
+    /// 取数：串行 + 每张之间 1.5s 冷却（实测 16/16 成功、2.0s/张）。
     /// 渲染成功的 JSON 落盘缓存：同一链接重试/重复/下次处理都能秒出，不再渲染。
     /// 实测：4s 间隔 47/48 成功；3s 约 34/48，失败项由上层延迟补一次兜回。
     func fetchJSON(_ url: String) -> [String: Any]? {
@@ -26,7 +26,7 @@ final class NuonuoBrowser {
         // 双重检查：等门期间别的线程可能已经渲染好同一条
         if let cached = Self.cachedJSON(url) { return cached }
         if lastFetch > 0 {
-            let wait = 3.0 - (Date().timeIntervalSince1970 - lastFetch)
+            let wait = 1.5 - (Date().timeIntervalSince1970 - lastFetch)
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         }
         lastFetch = Date().timeIntervalSince1970
