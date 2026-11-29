@@ -808,7 +808,7 @@ class InvoiceRouter {
                 }
             }
         }
-        grp.wait()
+        _ = grp.wait(timeout: .now() + 40)   // 跳板限时：卡住就用原链接回退
         // 返回数组：原链接 -> 短链（解析失败为空串，前端回退用原链接）
         return .json(["ok": true, "shorts": result])
     }
@@ -1030,7 +1030,12 @@ class InvoiceRouter {
                 }
             }
         }
-        grp.wait()
+        // 限时等待：宁可把卡住的几条判超时，也不能让整批永远不结束。
+        // 之前这里是无期限等待，一条卡住 → 整批停在「还剩几条」、状态一直 running、秒表一直跑。
+        let mainDeadline = DispatchTime.now() + .seconds(max(180, total * 8))
+        if grp.wait(timeout: mainDeadline) == .timedOut {
+            self.updateJob(jid) { $0.live["stall"] = true }
+        }
 
         // 3) 失败项重试（网络抖动/瞬时限流多数能救回）
         let failedIdx = (0..<total).filter { i in
@@ -1096,20 +1101,29 @@ class InvoiceRouter {
                     }
                 }
             }
-            grp.wait()
+            // 重试也要有上限：最多等 90s，救不回就如实判失败
+            _ = grp.wait(timeout: .now() + 90)
         }
         var records: [[String: Any]?] = []
         for i in 0..<total { records.append(recBox.get(i)) }
 
         // 按原顺序整理（取消时没跑到的补一条「已取消」，让用户知道剩下没处理）
         var manifest: [[String: Any]] = []
+        var filled = 0
         for i in 0..<total {
             if let r = records[i] {
                 manifest.append(r)
             } else {
-                let why = jobCancelled(jid) ? FetchError.cancelled : FetchError.unprocessed
+                filled += 1
+                let why = jobCancelled(jid) ? FetchError.cancelled : "处理超时（源站长时间无响应）"
                 manifest.append(["url": urls[i], "rid": items[i].rid, "idx": i + 1,
                                  "kind": items[i].kind, "error": why, "files": []])
+            }
+        }
+        if filled > 0 {
+            self.updateJob(jid) { j in
+                j.progress = ["done": total, "total": total]
+                j.live["fail"] = (j.live["fail"] as? Int ?? 0) + filled
             }
         }
         // 落盘 + 打包：序号必须在下盘前算好，否则文件名用的是数组下标（含失败项）会和列表错位
@@ -1244,7 +1258,8 @@ class InvoiceRouter {
                 }
             }
         }
-        grp.wait()
+        // 限时等待：一条卡住不能让「合计」永远不结束（秒表一直跑）
+        _ = grp.wait(timeout: .now() + .seconds(max(150, total * 8)))
 
         // 3) 没拿到金额的串行补一次（网络抖动 / 瞬时限流多数能救回）
         let missing = (0..<total).filter { i in
@@ -1268,7 +1283,7 @@ class InvoiceRouter {
                     }
                 }
             }
-            grp.wait()
+            _ = grp.wait(timeout: .now() + 60)
         }
 
         let snap = box.snapshot()
