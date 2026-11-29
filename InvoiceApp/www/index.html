@@ -552,13 +552,25 @@ body.is-busy .btn-action::after{display:none}
   // 会话失效（被删除/停用）时统一回登录页，避免页面静默失败
   (function () {
     const _f = window.fetch;
+    // 统一 90s 硬超时：任何请求都必须有结果，不允许「链接永远挂着」。
+    // 之前合计/处理遇到一条不返回的连接，循环永远不结束 -> 秒表一直跑、按钮不恢复。
+    const TIMEOUT = 90000;
     window.fetch = function (u, o) {
-      return _f(u, o).then(function (r) {
+      let opt = o || {};
+      let ctl = null, timer = null;
+      if (!opt.signal && typeof AbortController !== 'undefined') {
+        ctl = new AbortController();
+        timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, TIMEOUT);
+        opt = Object.assign({}, opt, { signal: ctl.signal });
+      }
+      const done = function () { if (timer) { clearTimeout(timer); timer = null; } };
+      return _f(u, opt).then(function (r) {
+        done();
         if (r.status === 401 && String(u).indexOf('/api/auth/') === -1) {
           location.href = BASE + '/login' + (window.__SCQS__ || '');
         }
         return r;
-      });
+      }, function (e) { done(); throw e; });
     };
   })();
 (function(){
@@ -2115,6 +2127,7 @@ body.is-busy .btn-action::after{display:none}
       const budget = 60 * 60 * 1000;
       let lastState = '';
       let shownRecent = 0;   // 已输出的实时链接数
+      let ended = false;     // 链接是否已全部出结果（处理结束先于后端重试/打包）
       while (true) {
         await sleep(1500);
         let st = null;
@@ -2149,6 +2162,20 @@ body.is-busy .btn-action::after{display:none}
               }
             }
           }
+          // ===== 核心：所有链接都出结果了，就是结束了 =====
+          // 后端在全部条目出结果之后还会做一轮失败重试 + zip 打包，状态仍是 running。
+          // 之前前端只认 state=done，于是「链接都跑完了」还在等、秒表还在跑、按钮还灰。
+          // 现在：done + skip 覆盖 total 就当处理结束，立刻停表、恢复按钮，打包在后台等。
+          const doneN = (st.progress && st.progress.done) | 0;
+          const totalN = (st.progress && st.progress.total) | 0;
+          const skipN = (st.live && st.live.skip) | 0;
+          if (!ended && st.state !== 'done' && totalN > 0 && doneN + skipN >= totalN) {
+            ended = true;
+            finishRun(true);
+            const okN = (st.live && st.live.ok) | 0, failN = (st.live && st.live.fail) | 0;
+            log('✅ 全部 ' + totalN + ' 条链接处理完毕（成功 ' + okN + ' / 失败 ' + failN
+                + '），正在整理打包…', 'ok');
+          }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); finishRun(false); return null; }
         }
@@ -2157,6 +2184,7 @@ body.is-busy .btn-action::after{display:none}
           finishRun(false); return null;
         }
       }
+      if (currentJob !== job) return null;   // 已开始新批次：旧结果丢弃，不污染新界面
       currentJob = null;
       token = data.token;
       // ===== 收尾第一优先：拿到 done 立刻停表 + 亮按钮 =====
@@ -2182,6 +2210,9 @@ body.is-busy .btn-action::after{display:none}
         // 完成文案 → 抬头对比 → 购买方统计放最下面
         if (data.cancelled) {
           log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail + ' 条，可直接打包已完成的', 'warn');
+        } else if (ended) {
+          log('📦 打包完成：成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail
+              + '，总金额 ¥' + data.summary.amount.toFixed(2) + '，点「打包下载」保存', 'ok');
         } else {
           log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
         }
