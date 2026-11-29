@@ -52,11 +52,14 @@ jobs:
       - name: 写入黑名单
         if: steps.read.outputs.skip == 'false'
         uses: actions/github-script@v7
+        env:
+          CARD_ID: ${{ steps.read.outputs.id }}
+          CARD_NOTE: ${{ steps.read.outputs.note }}
         with:
           script: |
             const fs = require('fs');
-            const id = steps.read.outputs.id;
-            const note = steps.read.outputs.note || '';
+            const id = process.env.CARD_ID;
+            const note = process.env.CARD_NOTE || '';
             const path = 'license-revoke.json';
 
             let doc = { v: 1, revoked: [] };
@@ -110,10 +113,13 @@ jobs:
       - name: 关闭 Issue 并留痕
         if: always() && steps.read.outputs.skip == 'false'
         uses: actions/github-script@v7
+        env:
+          ISSUE_NO: ${{ steps.read.outputs.issue_number }}
+          CARD_ID: ${{ steps.read.outputs.id }}
         with:
           script: |
-            const n = steps.read.outputs.issue_number;
-            const id = steps.read.outputs.id;
+            const n = process.env.ISSUE_NO;
+            const id = process.env.CARD_ID;
             if (!n) return;
             const body = '已处理\n\n- 卡密 id: `' + id + '`\n- 处理时间: ' + new Date().toISOString();
             try {
