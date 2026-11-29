@@ -2127,7 +2127,7 @@ body.is-busy .btn-action::after{display:none}
       const budget = 60 * 60 * 1000;
       let lastState = '';
       let shownRecent = 0;   // 已输出的实时链接数
-      let ended = false;     // 链接是否已全部出结果（处理结束先于后端重试/打包）
+      let ended = false;     // 链接是否已全部出结果（处理结束先于后端重试）
       while (true) {
         await sleep(1500);
         let st = null;
@@ -2165,7 +2165,7 @@ body.is-busy .btn-action::after{display:none}
           // ===== 核心：所有链接都出结果了，就是结束了 =====
           // 后端在全部条目出结果之后还会做一轮失败重试 + zip 打包，状态仍是 running。
           // 之前前端只认 state=done，于是「链接都跑完了」还在等、秒表还在跑、按钮还灰。
-          // 现在：done + skip 覆盖 total 就当处理结束，立刻停表、恢复按钮，打包在后台等。
+          // 现在：done + skip 覆盖 total 就当处理结束，立刻停表、恢复按钮。zip 由「打包下载」按需生成。
           const doneN = (st.progress && st.progress.done) | 0;
           const totalN = (st.progress && st.progress.total) | 0;
           const skipN = (st.live && st.live.skip) | 0;
@@ -2174,7 +2174,7 @@ body.is-busy .btn-action::after{display:none}
             finishRun(true);
             const okN = (st.live && st.live.ok) | 0, failN = (st.live && st.live.fail) | 0;
             log('✅ 全部 ' + totalN + ' 条链接处理完毕（成功 ' + okN + ' / 失败 ' + failN
-                + '），正在整理打包…', 'ok');
+                + '），正在汇总结果…', 'ok');
           }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); finishRun(false); return null; }
@@ -2206,17 +2206,16 @@ body.is-busy .btn-action::after{display:none}
           }
         } catch(e) {}
         // 定稿渲染：跳过已在实时日志显示过的成功项，只补统计与失败归类
+        // renderResults 内部已经做了「购买方明细 + 抬头库对比 + 购买方统计面板」，
+        // 这里只补最后一行完成文案，避免抬头对比跑两遍、统计打印两次。
         try { await renderResults(manifest, true); } catch(e) {}
-        // 完成文案 → 抬头对比 → 购买方统计放最下面
         if (data.cancelled) {
-          log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail + ' 条，可直接打包已完成的', 'warn');
-        } else if (ended) {
-          log('📦 打包完成：成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail
-              + '，总金额 ¥' + data.summary.amount.toFixed(2) + '，点「打包下载」保存', 'ok');
+          log('⏹ 已取消：已完成 ' + data.summary.ok + ' 张，未处理 ' + data.summary.fail
+              + ' 条，可直接打包已完成的', 'warn');
         } else {
-          log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail + '，总金额 ¥' + data.summary.amount.toFixed(2), 'ok');
+          log('✅ 处理完成！成功 ' + data.summary.ok + ' / 失败 ' + data.summary.fail
+              + '，总金额 ¥' + data.summary.amount.toFixed(2) + '，点「打包下载」保存', 'ok');
         }
-        try { await reportBuyerInfo(); } catch(e) {}
       })();
       return data;
     } catch(e) { log('请求出错：' + e.message, 'err'); finishRun(false); return null; }
