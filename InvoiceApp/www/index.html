@@ -1512,6 +1512,124 @@ body.is-busy .btn-action::after{display:none}
   };
 
   // ============ 中石油昆仑：纯前端下载 + 打包（原版路径）============
+  // ===== jss 直链（xxx.pdf / .xml / .ofd）纯前端处理 =====
+  // 与中石油昆仑同构：一条 base 补出 pdf/xml/ofd 三种地址，前端并发下载，
+  // XML 取金额/购买方/税号，勾选图片时用 PDF 首页转 JPG。完全不经过后端。
+  const isJssFile = u => /inv\.jss\.com\.cn\/fp2\//i.test(u);
+  const jssBase = u => String(u).replace(/\.(pdf|xml|ofd|zip)(\?.*)?$/i, '');
+
+  // 返回与 unpackZip 完全同构的 res，复用 packFrontend / 明细 / 统计
+  const fetchJssInvoice = async (rawUrl) => {
+    const base = jssBase(rawUrl);
+    const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked,
+                   ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
+    // 取信息需要 XML；勾了图片需要 PDF 作转换源；其余按勾选
+    const needXml = true, needPdf = want.pdf || want.jpg || true /* 文本兜底 */, needOfd = want.ofd;
+    const jobs = [
+      ['xml', base + '.xml', needXml],
+      ['pdf', base + '.pdf', needPdf],
+      ['ofd', base + '.ofd', needOfd]
+    ].filter(x => x[2]);
+    const got = {};
+    await Promise.all(jobs.map(async ([fmt, url]) => {
+      try {
+        const b = await fetchZipBlob(url, 2);
+        if (b && b.size) got[fmt] = b;
+      } catch (e) { /* 单格式失败不影响其它格式 */ }
+    }));
+    const res = { files:{}, xmlText:null };
+    const nameOf = fmt => base.split('/').pop() + '.' + fmt;
+    if (want.pdf && got.pdf) res.files.pdf = { blob:got.pdf, name:nameOf('pdf') };
+    if (want.xml && got.xml) res.files.xml = { blob:got.xml, name:nameOf('xml') };
+    if (want.ofd && got.ofd) res.files.ofd = { blob:got.ofd, name:nameOf('ofd') };
+    if (got.xml) res.xmlText = await got.xml.text();
+    if (want.jpg) {
+      if (got.pdf) {
+        try {
+          res.files.jpg = { blob: await pdfToJpg(got.pdf), name:'发票图片.jpg', generated:true };
+        } catch (e) { res.jpgError = e.message; }
+      }
+    }
+    // 字段：与昆仑 unpackZip 结果一致，供 packFrontend / 明细表使用
+    if (res.xmlText) {
+      const doc = parseXML(res.xmlText);
+      if (doc) {
+        res.amount = extractAmount(doc);
+        res.buyer = extractBuyer(doc) || buyerFromText(res.xmlText);
+        res.taxId = extractTaxId(doc) || taxIdFromText(res.xmlText);
+        res.invoiceNo = (() => {
+          const d = doc.getElementsByTagName('EIid')[0] || doc.getElementsByTagName('InvoiceNumber')[0];
+          return d ? (d.textContent||'').trim() : null;
+        })();
+      }
+    }
+    // 全部格式都没下到 → 抛错让上层记失败
+    if (!Object.keys(res.files).length && !res.xmlText) throw new Error('三种格式均下载失败');
+    return res;
+  };
+
+  // 合计：只取金额/购买方/税号，下载 xml 即可（pdf 作文本兜底）
+  const fetchJssAmountOnly = async (u) => {
+    const base = jssBase(u);
+    try {
+      const xmlBlob = await fetchZipBlob(base + '.xml', 2);
+      const text = await xmlBlob.text();
+      const doc = parseXML(text);
+      if (!doc) return { amount:0, buyer:null, taxId:null };
+      const amt = extractAmount(doc);
+      return { amount: amt != null ? amt : 0,
+               buyer: extractBuyer(doc) || buyerFromText(text),
+               taxId: extractTaxId(doc) || taxIdFromText(text) };
+    } catch(e) { return { amount:0, buyer:null, taxId:null, error:e.message }; }
+  };
+
+  window.frontendJssDownload = async (urls) => {
+    setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
+    log('开始处理 ' + urls.length + ' 张发票（jss 直链 · 纯前端）…', 'info'); startTimer();
+    const total = urls.length;
+    let ok = 0, fail = 0, amt = 0, fetchedCount = 0;
+    updateStat({total, ok:0, fail:0, amount:0});
+    const fetched = await poolMap(urls, 5, async (u) => {
+      if (!isRunning) return { err:new Error('已取消') };
+      try { const res = await fetchJssInvoice(u); fetchedCount++;
+        if (fetchedCount % 5 === 0 || fetchedCount === total) log('⏳ 已下载 ' + fetchedCount + '/' + total, 'info');
+        return { res };
+      } catch(e) { fetchedCount++; return { err:e }; }
+    });
+    for (let i=0; i<urls.length; i++) {
+      if (!isRunning) break;
+      const u = urls[i], got = fetched[i] || { err:new Error('已取消') };
+      if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] ' + got.err.message, 'err');
+                     amountCache[u] = 0; updateStat({total,ok,fail,amount:amt}); continue; }
+      const res = got.res;
+      const want = { pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked };
+      if (!['pdf','xml','ofd','jpg'].some(k => want[k] && res.files[k])) {
+        fail++; log('  ❌ [' + (i+1) + '/' + total + '] 所选格式该来源未提供', 'err');
+        amountCache[u] = 0; updateStat({total,ok,fail,amount:amt}); continue;
+      }
+      dlFiles.push(res); ok++;
+      log('📥 [' + (i+1) + '/' + total + '] ' + u, 'info');
+      for (const k of ['pdf','xml','ofd','jpg']) {
+        if (want[k] && res.files[k]) log('    ' + k.toUpperCase() + ': ' + res.files[k].name
+          + (res.files[k].generated ? '（由 PDF 首页生成）' : ''), 'info');
+      }
+      const a = res.amount;
+      if (a != null) { amt += a; amountCache[u] = a; log('    ¥' + a.toFixed(2), 'amt'); }
+      else amountCache[u] = 0;
+      const key = res.buyer || '未识别购买方';
+      if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
+      const bs = buyerStats.get(key); bs.count++; bs.amount += a || 0;
+      if (res.taxId) bs.taxIds.add(res.taxId);
+      addTitlePair(key, res.taxId, a);
+      updateStat({total, ok, fail, amount:amt});
+    }
+    renderBuyerSummary();
+    btnPack.disabled = false;
+    stopTimer(); setRunning(false);
+    log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
+    return { ok, fail, amount:amt };
+  };
+
   const frontendDownload = async (urls) => {
     setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
     log('开始处理 ' + urls.length + ' 张发票（中石油昆仑 · 纯网页直连）…', 'info'); startTimer();
@@ -1955,8 +2073,9 @@ body.is-busy .btn-action::after{display:none}
     const q = authItems.filter(it => it.kind === "query").length;
     const f = authItems.filter(it => it.kind === "file").length;
     log('校验：共 ' + urls.length + ' 条（查询链接 ' + q + ' / 直链 ' + f + '）', 'info');
-    if (urls.every(isKunlun)) await frontendDownload(urls);   // 你原版：纯网页直连
-    else await backendProcess();                               // 混合/诺诺/石化/OSS：服务端
+    if (urls.every(isKunlun)) await frontendDownload(urls);        // 昆仑：纯网页直连
+    else if (urls.every(isJssFile)) await window.frontendJssDownload(urls);  // jss 直链：前端补后缀
+    else await backendProcess();                                   // 混合/诺诺/石化/OSS：服务端
   };
   // 合计：只统计金额与购买方公司名称，不下载、不保存任何文件
   window.calculateTotal = async () => {
@@ -2031,9 +2150,32 @@ body.is-busy .btn-action::after{display:none}
       updateStat({total: urls.length, ok, fail, amount: total});
     }
 
+    // jss 直链：前端补 .xml 直取金额（不经后端，绕开后端取数问题）
+    const jssOnes = others.filter(isJssFile);
+    if (jssOnes.length) {
+      await poolMap(jssOnes, 6, async (u) => {
+        if (amountCache[u] != null && buyerCache[u]) return;
+        const j = await fetchJssAmountOnly(u);
+        if (j.amount) { amountCache[u] = j.amount; amountCache['_amt_' + u] = j.amount; }
+        if (j.buyer) buyerCache[u] = j.buyer;
+        if (j.taxId) taxCache[u] = j.taxId;
+      });
+      for (const u of jssOnes) {
+        const a = Number(amountCache[u]) || 0;
+        if (a > 0) { total += a; ok++; log('  ✓ ¥' + a.toFixed(2) + '  [jss前端] ' + u, 'amt'); }
+        else { fail++; log('  ⚠ 未提取到金额  [jss前端] ' + u, 'warn'); }
+        const key = buyerCache[u] || '未识别购买方';
+        if (!buyerStats.has(key)) buyerStats.set(key, { taxIds:new Set(), count:0, amount:0 });
+        const bs = buyerStats.get(key); bs.count++; bs.amount += a;
+        if (taxCache[u]) bs.taxIds.add(taxCache[u]);
+        addTitlePair(key, taxCache[u], a);
+        updateStat({total: urls.length, ok, fail, amount: total});
+      }
+    }
     // 其它来源（诺诺/石化/OSS）：后端取 金额 + 购买方（命中缓存的不再请求）
-    if (others.length) {
-      const need = others.filter(u => amountCache[u] == null || !buyerCache[u]);
+    const othersRest = others.filter(u => !isJssFile(u));
+    if (othersRest.length) {
+      const need = othersRest.filter(u => amountCache[u] == null || !buyerCache[u]);
       reuse += others.length - need.length;
       if (need.length) {
         try {
@@ -2045,7 +2187,7 @@ body.is-busy .btn-action::after{display:none}
           }
         } catch(e) { log('金额接口出错：' + e.message, 'err'); }
       }
-      for (const u of others) {
+      for (const u of othersRest) {
         const amt = Number(amountCache[u]) || 0;
         const buyer = buyerCache[u] || null;
         if (amt > 0) { total += amt; ok++; log('  ✓ ¥' + amt.toFixed(2), 'amt'); }
