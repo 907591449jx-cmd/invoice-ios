@@ -5,13 +5,14 @@ import WebKit
 /// 注入 JS hook 捕获响应 JSON。浏览器带完整 JS 环境 / Cookie / Referer，
 /// 源站风控按真实用户访问处理，不会像纯 HTTP POST 那样累积 403。
 ///
-/// 2 路并发（实测稳定），失败自动重试 3 次。每次请求用独立 session，
+/// 串行渲染（稳定优先），失败自动重试 3 次。每次请求用独立 session，
 /// 避免并发共享状态互相覆盖。
 final class NuonuoBrowser {
     static let shared = NuonuoBrowser()
 
-    /// 并发门：2 路同时渲染。实测 1 路 0.4s/张、8 路会触发风控，2 路是稳定与速度的平衡点。
-    private let gate = DispatchSemaphore(value: 2)
+    /// 串行门：实测 2 路并发会触发源站业务限流（「请求频繁」），
+    /// 串行 0.4s/张稳定。稳定性优先，不提速。
+    private let gate = DispatchSemaphore(value: 1)
 
     /// 取数，失败自动重试 3 次（共 4 次尝试）
     func fetchJSON(_ url: String, attempts: Int = 3) -> [String: Any]? {
@@ -22,8 +23,9 @@ final class NuonuoBrowser {
             gate.signal()
             if let j = result, (j["status"] as? String) == "0000" { return j }
             if i < attempts {
-                // 温和退避：0.3s / 0.6s / 0.9s，避免激进重试反而拖慢
-                Thread.sleep(forTimeInterval: 0.3 * Double(i + 1))
+                // 「请求频繁」是业务限流，立刻重试只会再次被拒。
+                // 实测 4s 间隔成功率 47/48，这里给足冷却时间。
+                Thread.sleep(forTimeInterval: 4.0)
             }
         }
         return nil
