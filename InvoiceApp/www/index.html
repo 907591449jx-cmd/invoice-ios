@@ -578,6 +578,8 @@ body.is-busy .btn-action::after{display:none}
   const urlList = $('urlList'), logBox = $('logBox'), fill = $('progressFill');
   const btnStart = $('btnStart'), btnPack = $('btnPack'), btnCopy = $('btnCopy');
   let token = null, isRunning = false, startTime = null, timerId = null;
+  // 人工重试：保留上一次的 token / 已下载文件，让重试结果和旧数据一起打包
+  let mergeToken = null, mergeFiles = null, mergeStat = null;
   let currentJob = null, userCancelled = false, lastFailedUrls = [];
   let dlFiles = [], buyerStats = new Map(), amountCache = {}, buyerCache = {}, taxCache = {}, totalAmt = 0;
   // 抬头比对：按「抬头 + 税号」逐组记录张数。同名不同税号必须分开，
@@ -1733,7 +1735,9 @@ body.is-busy .btn-action::after{display:none}
   };
 
   window.frontendNuonuoDownload = async (urls) => {
-    setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
+    const keepFiles = mergeFiles ? mergeFiles.slice() : [];
+    mergeFiles = null; mergeToken = null;
+    setRunning(true); resetAll(); dlFiles = keepFiles; buyerStats.clear(); titleGroups.clear(); token = null;
     log('开始处理 ' + urls.length + ' 张发票（诺诺 · 浏览器取数 + 前端下载）…', 'info'); startTimer();
     const total = urls.length;
     // 批量并行预解析 cha.php 第一跳（慢跳板，并行后 6 条 ~5s 而非串行 ~20s）
@@ -1882,7 +1886,9 @@ body.is-busy .btn-action::after{display:none}
   };
 
   window.frontendJssDownload = async (urls) => {
-    setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
+    const keepFiles = mergeFiles ? mergeFiles.slice() : [];
+    mergeFiles = null; mergeToken = null;
+    setRunning(true); resetAll(); dlFiles = keepFiles; buyerStats.clear(); titleGroups.clear(); token = null;
     log('开始处理 ' + urls.length + ' 张发票（jss 直链 · 纯前端）…', 'info'); startTimer();
     const total = urls.length;
     let ok = 0, fail = 0, amt = 0, fetchedCount = 0;
@@ -1908,7 +1914,9 @@ body.is-busy .btn-action::after{display:none}
   };
 
   const frontendDownload = async (urls) => {
-    setRunning(true); resetAll(); dlFiles = []; buyerStats.clear(); titleGroups.clear(); token = null;
+    const keepFiles = mergeFiles ? mergeFiles.slice() : [];
+    mergeFiles = null; mergeToken = null;
+    setRunning(true); resetAll(); dlFiles = keepFiles; buyerStats.clear(); titleGroups.clear(); token = null;
     log('开始处理 ' + urls.length + ' 张发票（中石油昆仑 · 纯网页直连）…', 'info'); startTimer();
     let total = urls.length, ok = 0, fail = 0, amt = 0, a = null;
     updateStat({total, ok:0, fail:0, amount:0});
@@ -2141,7 +2149,10 @@ body.is-busy .btn-action::after{display:none}
     await syncAuthItems(rawText);
     const urls = effectiveUrls();
     if (!urls.length) { log('请先输入有效的发票链接', 'err'); return null; }
-    setRunning(true); token = null; dlFiles = []; buyerStats.clear(); titleGroups.clear(); btnPack.disabled = true;
+    const reuse = mergeToken;
+    if (!reuse) { token = null; dlFiles = []; }   // 新批次才清空；重试保留旧 token / 文件
+    mergeToken = null;
+    setRunning(true); buyerStats.clear(); titleGroups.clear(); btnPack.disabled = true;
     currentJob = null; userCancelled = false; lastFailedUrls = [];
     const rb0 = $('btnRetry'); if (rb0) rb0.style.display = 'none';
     logBox.innerHTML=''; $('buyerSummary').innerHTML='';
@@ -2151,6 +2162,7 @@ body.is-busy .btn-action::after{display:none}
     body.set('urls', rawText);
     getFormats().forEach(f => body.append('formats', f));
     body.set('by_buyer', $('byBuyer').checked ? '1' : '0');
+    if (reuse) body.set('merge_token', reuse);   // 重试：把新文件写进旧 token 目录，一起打包
     try {
       // 后台任务 + 轮询：POST 立即拿到 job id，再轮询 /api/process/status/<job>。
       // 大批量（如 72 张）串行解析要一两分钟，同步等会被网关超时掐断成 HTML，
@@ -2236,7 +2248,9 @@ body.is-busy .btn-action::after{display:none}
             const amtN = Number((st.live && st.live.amount) || 0);
             // 链接全部跑完就当场出结果：统计、购买方面板、完成文案一次到位。
             // 后端后续的改名/写明细不影响展示，token 一到打包按钮即可用。
-            updateStat({ total: totalN, ok: okN, fail: failN, skip: skipN, amount: amtN });
+            const base = mergeStat || { total:0, ok:0, fail:0, amount:0 };
+            updateStat({ total: base.total + totalN, ok: base.ok + okN,
+                         fail: failN, skip: skipN, amount: base.amount + amtN });
             renderBuyerSummary();
             reportBuyerInfo();   // 购买方汇总行在「处理完成」之前，与你给的模板顺序一致
             log('✅ 处理完成！成功 ' + okN + ' / 失败 ' + failN
@@ -2368,6 +2382,17 @@ body.is-busy .btn-action::after{display:none}
   // 诺诺走浏览器渲染 + 前端下载，昆仑/jss 走前端直链，其它走服务端；不再自动兜底。
   window.retryFailed = () => {
     if (!lastFailedUrls.length) return;
+    // 保留旧数据：后端走 merge_token 复用同一目录；前端走 mergeFiles 合并 dlFiles
+    mergeToken = token || null;
+    mergeFiles = dlFiles.length ? dlFiles.slice() : null;
+    // 统计基线：重试只处理失败几条，显示要累加旧批次，不能只剩重试数
+    const st = $('statTotal'), sok = $('statOk'), sfail = $('statFail'), samt = $('statAmount');
+    mergeStat = mergeToken ? {
+      total: Number((st && st.textContent || '0').replace(/[^\d.]/g,'')) || 0,
+      ok: Number((sok && sok.textContent || '0').replace(/[^\d.]/g,'')) || 0,
+      fail: Number((sfail && sfail.textContent || '0').replace(/[^\d.]/g,'')) || 0,
+      amount: Number((samt && samt.textContent || '0').replace(/[^\d.]/g,'')) || 0
+    } : null;
     urlList.value = lastFailedUrls.join('\n');
     // 重试清单来自后端权威清单，链接与金额 key 依然同源
     authItems = authItems.filter(it => lastFailedUrls.indexOf(it.url) >= 0);
