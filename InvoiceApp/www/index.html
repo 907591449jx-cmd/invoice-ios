@@ -777,8 +777,18 @@ body.is-busy .btn-action::after{display:none}
   window.addEventListener('scroll', syncHeader, { passive: true });
   syncHeader();
 
+  // 人工重试按钮：失败链接只在运行日志右上角出现，点一次再处理。
+  const setRetryUrls = (urls) => {
+    lastFailedUrls = urls || [];
+    const rb = $('btnRetry');
+    if (rb) {
+      rb.style.display = lastFailedUrls.length ? 'inline-block' : 'none';
+      rb.textContent = lastFailedUrls.length ? ('重试 (' + lastFailedUrls.length + ')') : '重试';
+    }
+  };
   const setRunning = r => {
     isRunning = r; btnStart.disabled = r; btnPack.disabled = !(token || dlFiles.length) || r;
+    if (r) setRetryUrls([]);   // 新批次开始：收起上一批的重试按钮
     const bc = $('btnCancel');
     if (bc) {
       bc.style.display = r ? 'inline-block' : 'none';   // 纯前端（昆仑）也能取消
@@ -1663,6 +1673,7 @@ body.is-busy .btn-action::after{display:none}
     if (got.err) {
       log('  ❌ [' + (i+1) + '/' + total + '] ' + got.err.message
         + (u ? '\n      ' + u : ''), 'err');
+      if (u) lastFailedUrls.push(u);
       amountCache[u] = 0;
       return { ok:0, fail:1, amt:0 };
     }
@@ -1719,28 +1730,10 @@ body.is-busy .btn-action::after{display:none}
       updateStat({total, ok, fail, amount:amt});
       done++;
     }
-    // 3s 节奏下少数条目会撞上「请求频繁」：延迟 6s 后补一次。
-    // 延迟补（而非立刻重试）让限流窗口过去，既补回成功率又不拖慢绝大多数票。
-    const failedIdx = urls.map((_, i) => i).filter(i => fetched[i] && fetched[i].err);
-    if (failedIdx.length) {
-      await sleep(8000);
-      for (const i of failedIdx) {
-        if (!isRunning) break;
-        try {
-          const res = await fetchNuonuoFiles(workUrls[i]);
-          fetched[i] = { res };
-          // 之前已按失败输出并计入 fail，这里冲正并补记成功/金额
-          fail--; ok++;
-          const d = emitOne(urls[i], fetched[i], i, urls.length);
-          amt += d.amt;
-          log('  ✓ 补渲染成功 ' + urls[i], 'ok');
-          updateStat({total, ok, fail, amount:amt});
-        } catch (e) { /* 保留原错误 */ }
-      }
-    }
     renderBuyerSummary(); reportBuyerInfo();  // 不等待：抬头库对比是异步的，不能卡住收尾
     totalAmt = amt;
     btnPack.disabled = false;
+    setRetryUrls(lastFailedUrls);   // 失败链接留到用户点「重试」再处理
     finishRun(true);
     log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
     return { ok, fail, amount:amt };
@@ -1854,6 +1847,7 @@ body.is-busy .btn-action::after{display:none}
     await reportBuyerInfo();
     totalAmt = amt;   // 打包文件名与明细表用：金额必须在这里设置，否则导出显示 0.00
     btnPack.disabled = false;
+    setRetryUrls(lastFailedUrls);   // 失败链接留到用户点「重试」再处理
     finishRun(true);
     log('✅ 处理完成！成功 ' + ok + ' / 失败 ' + fail + '，总金额 ¥' + amt.toFixed(2), 'ok');
     return { ok, fail, amount:amt };
@@ -1882,14 +1876,14 @@ body.is-busy .btn-action::after{display:none}
       if (!isRunning) break;
       a = null;
       const got = fetched[i] || { err: new Error('已取消') };
-      if (got.err) { fail++; log('  ❌ [' + (i+1) + '/' + total + '] 下载失败: ' + got.err.message, 'err'); amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue; }
+      if (got.err) { fail++; lastFailedUrls.push(urls[i]); log('  ❌ [' + (i+1) + '/' + total + '] 下载失败: ' + got.err.message, 'err'); amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue; }
       try {
         const res = got.res;
         const want = {pdf:$('dlPdf').checked, xml:$('dlXml').checked, ofd:$('dlOfd').checked, jpg:$('dlJpg').checked};
         // 勾选的格式一个都没有（这个包里只有别的格式）：不算成功，
         // 否则会出现「成功 N 张」但包里其实没东西，和合计金额也对不上。
         if (!['pdf','xml','ofd','jpg'].some(k => want[k] && res.files[k])) {
-          fail++;
+          fail++; lastFailedUrls.push(urls[i]);
           log('  ❌ [' + (i+1) + '/' + total + '] 所选格式该来源未提供', 'err');
           amountCache[urls[i]] = 0; updateStat({total, ok, fail, amount: amt}); continue;
         }
@@ -1924,11 +1918,12 @@ body.is-busy .btn-action::after{display:none}
         if (!buyerStats.has(res.buyer)) buyerStats.set(res.buyer, {taxIds:new Set(), count:0, amount:0});
         const s = buyerStats.get(res.buyer); s.count++; if (a != null) s.amount += a; if (res.taxId) s.taxIds.add(res.taxId);
         addTitlePair(res.buyer, res.taxId, a);
-      } catch(err) { fail++; log('  ❌ 下载失败: ' + err.message, 'err'); amountCache[urls[i]] = 0; }
+      } catch(err) { fail++; lastFailedUrls.push(urls[i]); log('  ❌ 下载失败: ' + err.message, 'err'); amountCache[urls[i]] = 0; }
       updateStat({total, ok, fail, amount: amt});
     }
     stopTimer(); renderBuyerSummary();
     reportBuyerInfo();  // 不等待：抬头库对比异步，不能卡住收尾
+    setRetryUrls(lastFailedUrls);   // 失败链接留到用户点「重试」再处理
     totalAmt = amt;
     // 全部失败时也要出总结行，否则界面看着像卡住了（文案与成功时完全一致）
     log('✅ 处理完成！成功'+ok+' 失败'+fail+' 总计¥'+amt.toFixed(2)+'，点「打包下载」保存', 'ok');
@@ -2086,43 +2081,6 @@ body.is-busy .btn-action::after{display:none}
   };
   // 失败项浏览器兜底：后端 HTTP 通道偶发失败（限流/临时错误）时，
   // 用浏览器的完整渲染环境重试一次，成功的补回 manifest 与统计。
-  // 失败链接补渲染：最多 3 轮，每轮只处理仍失败的；3 轮还不行就放弃并结束。
-  // 默认所有链接都应该是正常的，补渲染只是兜底，不无限重试。
-  const rescueFailures = async (manifest) => {
-    const ROUNDS = 3;
-    const pickBad = () => manifest.filter(m => m.error && m.url
-      && m.error !== '已取消' && m.error !== '链接格式异常');
-    if (!pickBad().length) return 0;
-    let savedTotal = 0;
-    for (let round = 1; round <= ROUNDS; round++) {
-      const bad = pickBad();
-      if (!bad.length) break;
-      log('🔄 第 ' + round + '/' + ROUNDS + ' 轮补渲染：' + bad.length + ' 条失败…', 'info');
-      let saved = 0;
-      for (const m of bad) {
-        if (!isRunning && userCancelled) break;
-        try {
-          if (isNuonuoLink(m.url)) {
-            const info = await fetchNuonuoInfo(m.url);
-            const meta = info.meta || {};
-            const amt = Number(meta.amount);
-            if (isFinite(amt) && amt > 0) {
-              m.error = ''; m.amount = amt; m.invoice_no = meta.invoice_no;
-              m.buyer = meta.buyer; m.tax_id = meta.tax_id; m.seller = meta.seller;
-              m.files = Object.keys(info.files || {}).map(k => k.toUpperCase());
-              saved++; savedTotal++;
-              log('  ✓ 补渲染成功 ¥' + amt.toFixed(2) + ' ' + m.url, 'ok');
-            }
-          }
-        } catch (e) { /* 失败保留原错误，下一轮再试 */ }
-      }
-      if (saved) log('  🔄 第 ' + round + ' 轮挽回 ' + saved + ' 条', 'ok');
-    }
-    const left = pickBad().length;
-    if (left) log('⏹ 补渲染 3 次仍有 ' + left + ' 条失败，结束处理（按失败计入结果，不再重试）', 'warn');
-    return savedTotal;
-  };
-
   const backendProcess = async () => {
     // 先让后端做权威解析（同一段文本 -> 唯一一份链接清单），后续全程用它的 url
     const rawText = urlList.value;
@@ -2223,7 +2181,8 @@ body.is-busy .btn-action::after{display:none}
             renderBuyerSummary();
             reportBuyerInfo();   // 购买方汇总行在「处理完成」之前，与你给的模板顺序一致
             log('✅ 处理完成！成功 ' + okN + ' / 失败 ' + failN
-                + '，总金额 ¥' + amtN.toFixed(2) + '，点「打包下载」保存', 'ok');
+                + '，总金额 ¥' + amtN.toFixed(2) + '，点「打包下载」保存'
+                + (failN ? '；失败链接可点运行日志右侧「重试」' : ''), 'ok');
           }
           if (st.state === 'done') { data = st; break; }
           if (st.state === 'error') { log('处理失败：' + (st.error || '未知错误'), 'err'); finishRun(false); return null; }
@@ -2240,22 +2199,12 @@ body.is-busy .btn-action::after{display:none}
       updateStat(data.summary);
       finishRun(true);
 
-      // 失败处理流水线（全部异步，不挡收尾）：
-      //   1) 兜底：仅对仍失败的链接做一次浏览器渲染重试
-      //   2) 定稿渲染：兜底后还失败的就定稿（失败即时显示过，这里只补成功项）
-      //   3) 抬头库对比 → 日志最下面显示购买方统计（与中石油一致）
+      // 收尾流水线：不再自动补渲染。失败链接只显示「重试」按钮，由用户点击后
+      // 走浏览器 + 前端渲染单独重试（见 window.retryFailed）。
       (async () => {
         const manifest = data.manifest || [];
         // 实时阶段已累计过购买方统计，重建前清空，避免张数/金额翻倍
         buyerStats.clear(); titleGroups.clear();
-        try {
-          const saved = await rescueFailures(manifest);
-          if (saved) {
-            const okN = manifest.filter(m => !m.error && !m.skipped).length;
-            const amtN = manifest.reduce((a, m) => a + (Number(m.amount) || 0), 0);
-            updateStat({ ...data.summary, ok: okN, fail: Math.max(0, data.summary.fail - saved), amount: amtN });
-          }
-        } catch(e) {}
         // 定稿渲染：跳过已在实时日志显示过的成功项，只补统计与失败归类
         // renderResults 内部已经做了「购买方明细 + 抬头库对比 + 购买方统计面板」，
         // 这里只补最后一行完成文案，避免抬头对比跑两遍、统计打印两次。
@@ -2348,7 +2297,8 @@ body.is-busy .btn-action::after{display:none}
     try { await fetch(SC('/api/process/cancel/' + encodeURIComponent(currentJob)), { method: 'POST' }); } catch(e) {}
     log('正在取消…已完成的发票仍会打包，稍候即可下载', 'warn');
   };
-  // 重试失败：把失败链接填回输入框，用户点一次「开始处理」即可，不用手工挑。
+  // 人工重试：只处理失败链接。填回输入框后走 startProcess 自动分流——
+  // 诺诺走浏览器渲染 + 前端下载，昆仑/jss 走前端直链，其它走服务端；不再自动兜底。
   window.retryFailed = () => {
     if (!lastFailedUrls.length) return;
     urlList.value = lastFailedUrls.join('\n');
@@ -2356,7 +2306,7 @@ body.is-busy .btn-action::after{display:none}
     authItems = authItems.filter(it => lastFailedUrls.indexOf(it.url) >= 0);
     syncPh(); updateLinkCount();
     const rb = $('btnRetry'); if (rb) rb.style.display = 'none';
-    log('重试 ' + lastFailedUrls.length + ' 条失败链接…', 'info');
+    log('🔄 重试 ' + lastFailedUrls.length + ' 条失败链接（浏览器 + 前端渲染）…', 'info');
     // 填回后直接重新处理，不用再点「开始处理」
     startProcess();
   };
