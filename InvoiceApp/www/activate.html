@@ -16,8 +16,10 @@
 <title>激活 · 电票通</title>
 <style>
 body{
-  padding-top:0;min-height:100vh;display:flex;flex-direction:column;
-  align-items:center;justify-content:center;padding:24px 18px;
+  /* 与其他子页一致：公共顶栏固定占位，卡片在顶栏下方垂直居中 */
+  min-height:100vh;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  padding:calc(56px + var(--safe-top) + 20px) 18px 20px;
 }
 body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:
@@ -58,7 +60,6 @@ body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   .logo{border-color:rgba(255,255,255,.18);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 10px 24px rgba(0,0,0,.4)}
 }
-h1{font-size:20px;font-weight:650;text-align:center;letter-spacing:.1px;color:var(--ink)}
 .sub{font-size:13px;color:var(--ink-3);text-align:center;margin:7px 0 20px;letter-spacing:.2px}
 
 /* 状态条 */
@@ -102,16 +103,23 @@ textarea:focus{border-color:var(--blue)}
 .msg.ok{background:var(--green-soft);color:var(--green);border-color:rgba(52,199,89,.28)}
 .foot{font-size:12.5px;color:var(--ink-3);text-align:center;margin-top:16px;line-height:1.8;
   width:100%;max-width:370px}
-.link{font-size:13px;color:var(--ink-3);text-align:center;margin-top:14px}
-.link b{color:var(--blue);cursor:pointer;font-weight:600}
 </style>
 </head>
 <body>
+<header class="header">
+  <div class="header-inner">
+    <svg viewBox="0 0 24 24"><path d="M12 1.9 3.8 5.1v6c0 5 3.5 9.7 8.2 10.9 4.7-1.2 8.2-5.9 8.2-10.9v-6L12 1.9z"/><path d="m10.7 14.3-2.3-2.3-1.3 1.3 3.6 3.6 6.3-6.3-1.3-1.3z"/></svg>
+    <h1>激活授权</h1>
+  </div>
+  <div class="hacts">
+    <a class="hbtn" href="{{ base }}/{{ qs }}">返回</a>
+  </div>
+</header>
+
 <div class="box">
   <div class="logo">
     <svg viewBox="0 0 24 24"><path d="M12 1.7 3.5 5v6.1c0 5.2 3.6 10 8.5 11.2 4.9-1.2 8.5-6 8.5-11.2V5L12 1.7zm0 2.3 6.5 2.5v4.9c0 4.1-2.7 7.9-6.5 9-3.8-1.1-6.5-4.9-6.5-9V6.5L12 4z"/><path d="m10.6 14.4-2.4-2.4-1.3 1.3 3.7 3.7 6.5-6.5-1.3-1.3z"/></svg>
   </div>
-  <h1>激活授权</h1>
   <div class="sub">输入卡密解锁全部功能</div>
 
   <div class="status" id="status"><span class="dot"></span><span id="statusText">读取中…</span></div>
@@ -128,7 +136,6 @@ textarea:focus{border-color:var(--blue)}
 
   <div class="msg" id="msg"></div>
 
-  <div class="link" id="backLink"><b onclick="location.href='/'">返回首页</b></div>
 </div>
 <div class="foot">卡密与设备绑定，一机一码 · {{ build }}</div>
 
