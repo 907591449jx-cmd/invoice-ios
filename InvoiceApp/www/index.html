@@ -690,6 +690,12 @@ body.is-busy .btn-action::after{display:none}
     return f;
   };
   const isKunlun = u => /i\.kunlunjyk\.com/i.test(u);
+  const isJssFile = u => /inv\.jss\.com\.cn\/fp2\//i.test(u);
+  // 石化直链：www.95105888.com/wyfp/... 与 jss 同构（一条 base + pdf/xml/ofd 后缀），
+  // 三种格式都带 CORS *，可纯前端下载；不用走服务端跟随跳转/拼后缀那套。
+  const isSinopecFile = u => /95105888\.com\/wyfp\//i.test(u);
+  // 直链统一判定（jss/石化）：纯前端补后缀下载，共用 fetchJssInvoice / fetchJssAmountOnly
+  const isDirectInvoice = u => isJssFile(u) || isSinopecFile(u);
 
   const log = (msg, cls='info') => {
     const d = document.createElement('div');
@@ -1473,7 +1479,16 @@ body.is-busy .btn-action::after{display:none}
       }
       done++; btnCopy.textContent = '⏳ ' + done + '/' + urls.length;
     });
-    // 其它来源：后端取 金额 + 购买方（诺诺/石化有接口，OSS 无金额）；已缓存的直接复用，不重复请求
+    // 直链（jss/石化）：纯前端取 金额 + 购买方 + 税号（两种都是 base + pdf/xml/ofd，CORS 开放）
+    const directInfo = others.filter(isDirectInvoice);
+    await poolMap(directInfo, 6, async (u) => {
+      if (amountCache[u] != null && buyerCache[u]) return;
+      const info = await fetchJssAmountOnly(u);
+      if (info.amount) { amountCache[u] = info.amount; amountCache['_amt_' + u] = info.amount; }
+      if (info.buyer) buyerCache[u] = info.buyer;
+      if (info.taxId) taxCache[u] = info.taxId;
+    });
+    // 其它来源：后端取 金额 + 购买方（诺诺有接口，OSS 无金额）；已缓存的直接复用，不重复请求
     if (others.length) {
       const need = others.filter(u => amountCache[u] == null || !buyerCache[u]);
       reused += others.length - need.length;
@@ -1793,7 +1808,6 @@ body.is-busy .btn-action::after{display:none}
   // ===== jss 直链（xxx.pdf / .xml / .ofd）纯前端处理 =====
   // 与中石油昆仑同构：一条 base 补出 pdf/xml/ofd 三种地址，前端并发下载，
   // XML 取金额/购买方/税号，勾选图片时用 PDF 首页转 JPG。完全不经过后端。
-  const isJssFile = u => /inv\.jss\.com\.cn\/fp2\//i.test(u);
   // 诺诺：短链 或 cha.php 跳板（跳板最终落到诺诺）
   const isNuonuoLink = u => /nnfp\.jss\.com\.cn/i.test(u) || /cha\.php/i.test(u);
   const jssBase = u => String(u).replace(/\.(pdf|xml|ofd|zip)(\?.*)?$/i, '');
@@ -2446,7 +2460,7 @@ body.is-busy .btn-action::after{display:none}
     const f = authItems.filter(it => it.kind === "file").length;
     try {
       if (urls.every(isKunlun)) await frontendDownload(urls);                    // 昆仑：纯网页直连
-      else if (urls.every(isJssFile)) await window.frontendJssDownload(urls);    // jss 直链：前端补后缀
+      else if (urls.every(isDirectInvoice)) await window.frontendJssDownload(urls); // jss/石化直链：前端补后缀
       else if (urls.every(isNuonuoLink)) await window.frontendNuonuoDownload(urls); // 诺诺：浏览器取数+前端下载
       else await backendProcess();                                               // 混合/石化/OSS：服务端
     } finally {
@@ -2530,8 +2544,8 @@ body.is-busy .btn-action::after{display:none}
       updateStat({total: urls.length, ok, fail, amount: total});
     }
 
-    // jss 直链：前端补 .xml 直取金额（不经后端，绕开后端取数问题）
-    const jssOnes = others.filter(isJssFile);
+    // 直链（jss/石化）：前端补 .xml 直取金额（不经后端，绕开后端取数问题）
+    const jssOnes = others.filter(isDirectInvoice);
     if (jssOnes.length) {
       await poolMap(jssOnes, 6, async (u) => {
         if (amountCache[u] != null && buyerCache[u]) return;
@@ -2571,7 +2585,7 @@ body.is-busy .btn-action::after{display:none}
       }
     }
     // 其它来源（石化/OSS）：后端取 金额 + 购买方（命中缓存的不再请求）
-    const othersRest = others.filter(u => !isJssFile(u) && !isNuonuoLink(u));
+    const othersRest = others.filter(u => !isDirectInvoice(u) && !isNuonuoLink(u));
     if (othersRest.length) {
       const need = othersRest.filter(u => amountCache[u] == null || !buyerCache[u]);
       reuse += others.length - need.length;
