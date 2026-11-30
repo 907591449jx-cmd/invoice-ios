@@ -897,10 +897,15 @@ class InvoiceRouter {
     }
 
     private func runProcess(jid: String, items: [LinkItem], wanted: Set<String>, byBuyer: Bool, email: String) {
-        updateJob(jid) { $0.state = "running" }
         let token = randomHex(10)
         let out = work.appendingPathComponent(token, isDirectory: true)
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        // token 一开始就随 live 返回：文件是逐条落盘的，「全部链接出结果」时就能打包。
+        // 之前只有 state=done 才给 token，前端提前收尾时按钮还是灰的（用户点不动）。
+        updateJob(jid) { j in
+            j.state = "running"
+            j.live["token"] = token
+        }
         let urls = items.map { $0.url }
         let total = urls.count
 
