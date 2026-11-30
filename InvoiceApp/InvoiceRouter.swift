@@ -874,6 +874,13 @@ class InvoiceRouter {
             ? String(describing: jsonBody(req)["by_buyer"] ?? "")
             : formValue(req, "by_buyer")
         let byBuyer = byBuyerRaw == "1" || byBuyerRaw == "true"
+        // 人工重试：复用旧 token 目录，把新下载的文件追加进去，和旧数据一起打包。
+        // 只认属于当前用户的 token，避免打包到别人的文件。
+        var mergeToken = formValue(req, "merge_token")
+        if !mergeToken.isEmpty, let meta = tokenMeta(mergeToken),
+           (meta["owner"] as? String ?? "") == email,
+           fm.fileExists(atPath: work.appendingPathComponent(mergeToken, isDirectory: true).path) {
+        } else { mergeToken = "" }
         let jid = randomHex(12)
         jobLock.lock()
         let cutoff: Int64 = nowMS() - 86_400_000
@@ -889,15 +896,18 @@ class InvoiceRouter {
         jobs[jid] = Job(kind: "process", owner: email, state: "queued", created: nowMS())
         jobLock.unlock()
         DispatchQueue.global(qos: .userInitiated).async {
-            self.runProcess(jid: jid, items: items, wanted: wanted, byBuyer: byBuyer, email: email)
+            self.runProcess(jid: jid, items: items, wanted: wanted, byBuyer: byBuyer,
+                            email: email, mergeToken: mergeToken)
         }
         // 把权威清单回给前端：前端按 rid 对齐，不再自己猜有几条
         return .json(["job": jid,
                       "items": items.map { ["rid": $0.rid, "idx": $0.idx, "url": $0.url, "kind": $0.kind] }])
     }
 
-    private func runProcess(jid: String, items: [LinkItem], wanted: Set<String>, byBuyer: Bool, email: String) {
-        let token = randomHex(10)
+    private func runProcess(jid: String, items: [LinkItem], wanted: Set<String>, byBuyer: Bool,
+                            email: String, mergeToken: String = "") {
+        // 重试复用旧 token / 目录：旧文件原样保留，新文件写进同一目录，打包时全部包含
+        let token = mergeToken.isEmpty ? randomHex(10) : mergeToken
         let out = work.appendingPathComponent(token, isDirectory: true)
         try? fm.createDirectory(at: out, withIntermediateDirectories: true)
         // token 一开始就随 live 返回：文件是逐条落盘的，「全部链接出结果」时就能打包。
@@ -1175,8 +1185,15 @@ class InvoiceRouter {
         // 处理阶段不打包：文件已落盘，zip 由「打包下载」按需生成，
         // 这样「开始处理」在所有链接出结果时就结束，不被打包拖住。
         if savedOK {
-            saveTokenMeta(token, ["owner": email, "amount": amount, "buyer": zipBuyer(publicManifest)])
-            addToLibrary(token, manifest: publicManifest, owner: email)
+            // 重试：金额累加旧 meta，购买方沿用最先识别的那个，别让打包文件名/金额倒退
+            var totalAmount = amount
+            var buyerName = zipBuyer(publicManifest)
+            if !mergeToken.isEmpty, let old = tokenMeta(mergeToken) {
+                totalAmount += old["amount"] as? Double ?? 0
+                if let oldBuyer = old["buyer"] as? String, !oldBuyer.isEmpty { buyerName = oldBuyer }
+            }
+            saveTokenMeta(token, ["owner": email, "amount": totalAmount, "buyer": buyerName])
+            if mergeToken.isEmpty { addToLibrary(token, manifest: publicManifest, owner: email) }
         }
         updateJob(jid) { j in
             j.state = "done"
