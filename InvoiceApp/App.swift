@@ -52,6 +52,7 @@ struct WebView: UIViewRepresentable {
     /// 不实现这里点「导出 Excel」会没有任何反应。
     class Coordinator: NSObject, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
         private var destination: URL?
+        private var retryCount = 0
 
         /// 前端 postMessage({name, data: base64}) → 写 Documents 并弹分享面板
         func userContentController(_ userContentController: WKUserContentController,
@@ -91,6 +92,35 @@ struct WebView: UIViewRepresentable {
             } else {
                 decisionHandler(.allow)
             }
+        }
+
+        /// 冷启动时本地服务器（NWListener）尚未就绪，首次 load 会连接失败。
+        /// 之前没有失败回调，一次失败就永久白屏，只能退出 App 重进 —— 这里限时自动重试。
+        private func retryBoot(_ webView: WKWebView) {
+            retryCount += 1
+            guard retryCount <= 4 else {
+                let html = "<html><body style='margin:0;background:#fff;color:#333;font:16px -apple-system;display:flex;align-items:center;justify-content:center;height:100vh'>"
+                    + "<div style='text-align:center'><div>启动失败，请重试</div>"
+                    + "<button style='margin-top:14px;padding:10px 22px;border:0;border-radius:20px;background:#007aff;color:#fff;font-size:15px' onclick=\"location.href='http://127.0.0.1:8766/'\">重新加载</button>"
+                    + "</div></body></html>"
+                webView.loadHTMLString(html, baseURL: nil)
+                return
+            }
+            let delay = Double(retryCount) * 0.4
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { webView.reload() }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            retryBoot(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
+            retryBoot(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            retryCount = 0
         }
 
         // MARK: - JS 弹窗代理（alert / confirm / prompt）
