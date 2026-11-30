@@ -2194,6 +2194,9 @@ body.is-busy .btn-action::after{display:none}
             // 个别链接卡住由服务端自己的超时兜底（超时即判失败），前端不再等待、也不主动取消。
           }
           if (st.live) {
+            // 后端一生成 token 就随 live 返回：这里先存下，
+            // 「全部链接出结果」提前收尾时按钮才能立刻亮（之前要等 done 才拿到 token）。
+            if (st.live.token && !token) token = st.live.token;
             updateStat({ total: st.progress?.total || 0, ok: st.live.ok|0,
                          fail: st.live.fail|0, skip: st.live.skip|0,
                          amount: Number(st.live.amount||0) }, false);
@@ -2227,6 +2230,8 @@ body.is-busy .btn-action::after{display:none}
           if (!ended && st.state !== 'done' && totalN > 0 && doneN + skipN >= totalN) {
             ended = true;
             finishRun(true);
+            // 双保险：文件已逐条落盘，token 拿到就允许打包，绝不因按钮灰着下不了单
+            if (token) btnPack.disabled = false;
             const okN = (st.live && st.live.ok) | 0, failN = (st.live && st.live.fail) | 0;
             const amtN = Number((st.live && st.live.amount) || 0);
             // 链接全部跑完就当场出结果：统计、购买方面板、完成文案一次到位。
@@ -2248,7 +2253,8 @@ body.is-busy .btn-action::after{display:none}
       }
       if (currentJob !== job) return null;   // 已开始新批次：旧结果丢弃，不污染新界面
       currentJob = null;
-      token = data.token;
+      // done 的 token 若为空，不要覆盖掉 live 阶段已拿到的（否则按钮又变灰）
+      if (data.token) token = data.token;
       // ===== 收尾第一优先：拿到 done 立刻停表 + 亮按钮 =====
       updateStat(data.summary);
       finishRun(true);
