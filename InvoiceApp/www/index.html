@@ -1665,6 +1665,43 @@ body.is-busy .btn-action::after{display:none}
     if (who) log('🏢 ' + who + (o.taxId ? ' | ' + o.taxId : ''), 'info');
   };
 
+  // 失败链接补渲染：最多 3 轮，每轮只处理仍失败的；3 轮还不行就放弃并结束。
+  // 默认所有链接都应该是正常的，补渲染只是兜底，不无限重试。
+  const rescueFailures = async (manifest) => {
+    const ROUNDS = 3;
+    const pickBad = () => manifest.filter(m => m.error && m.url
+      && m.error !== '已取消' && m.error !== '链接格式异常');
+    if (!pickBad().length) return 0;
+    let savedTotal = 0;
+    for (let round = 1; round <= ROUNDS; round++) {
+      const bad = pickBad();
+      if (!bad.length) break;
+      log('🔄 第 ' + round + '/' + ROUNDS + ' 轮补渲染：' + bad.length + ' 条失败…', 'info');
+      let saved = 0;
+      for (const m of bad) {
+        if (!isRunning && userCancelled) break;
+        try {
+          if (isNuonuoLink(m.url)) {
+            const info = await fetchNuonuoInfo(m.url);
+            const meta = info.meta || {};
+            const amt = Number(meta.amount);
+            if (isFinite(amt) && amt > 0) {
+              m.error = ''; m.amount = amt; m.invoice_no = meta.invoice_no;
+              m.buyer = meta.buyer; m.tax_id = meta.tax_id; m.seller = meta.seller;
+              m.files = Object.keys(info.files || {}).map(k => k.toUpperCase());
+              saved++; savedTotal++;
+              log('  ✓ 补渲染成功 ¥' + amt.toFixed(2) + ' ' + m.url, 'ok');
+            }
+          }
+        } catch (e) { /* 失败保留原错误，下一轮再试 */ }
+      }
+      if (saved) log('  🔄 第 ' + round + ' 轮挽回 ' + saved + ' 条', 'ok');
+    }
+    const left = pickBad().length;
+    if (left) log('⏹ 补渲染 3 次仍有 ' + left + ' 条失败，结束处理（按失败计入结果，不再重试）', 'warn');
+    return savedTotal;
+  };
+
   // 每条处理完立即输出：链接 + 格式 + 金额，并同步实时统计。
   // 返回 {ok, fail, amt} 增量，供调用方累加。
   const emitOne = (u, got, i, total) => {
@@ -1729,6 +1766,23 @@ body.is-busy .btn-action::after{display:none}
       ok += d.ok; fail += d.fail; amt += d.amt;
       updateStat({total, ok, fail, amount:amt});
       done++;
+    }
+    // 处理过程中失败：自动走浏览器 + 前端再渲染一次（延迟让限流窗口过去）
+    const failedIdx = urls.map((_, i) => i).filter(i => fetched[i] && fetched[i].err);
+    if (failedIdx.length) {
+      await sleep(8000);
+      for (const i of failedIdx) {
+        if (!isRunning) break;
+        try {
+          const res = await fetchNuonuoFiles(workUrls[i]);
+          fetched[i] = { res };
+          fail--; ok++;
+          emitOne(urls[i], fetched[i], i, urls.length);
+          amt += (res.amount || 0);
+          log('  ✓ 浏览器+前端补渲染成功 ' + urls[i], 'ok');
+          updateStat({total, ok, fail, amount:amt});
+        } catch (e) { /* 仍失败就留给「重试」按钮 */ }
+      }
     }
     renderBuyerSummary(); reportBuyerInfo();  // 不等待：抬头库对比是异步的，不能卡住收尾
     totalAmt = amt;
@@ -2199,12 +2253,19 @@ body.is-busy .btn-action::after{display:none}
       updateStat(data.summary);
       finishRun(true);
 
-      // 收尾流水线：不再自动补渲染。失败链接只显示「重试」按钮，由用户点击后
-      // 走浏览器 + 前端渲染单独重试（见 window.retryFailed）。
+      // 收尾流水线：先自动补渲染 3 轮；仍失败的链接由用户点「重试」人工处理。
       (async () => {
         const manifest = data.manifest || [];
         // 实时阶段已累计过购买方统计，重建前清空，避免张数/金额翻倍
         buyerStats.clear(); titleGroups.clear();
+        try {
+          const saved = await rescueFailures(manifest);
+          if (saved) {
+            const okN = manifest.filter(m => !m.error && !m.skipped).length;
+            const amtN = manifest.reduce((a, m) => a + (Number(m.amount) || 0), 0);
+            updateStat({ ...data.summary, ok: okN, fail: Math.max(0, data.summary.fail - saved), amount: amtN });
+          }
+        } catch(e) {}
         // 定稿渲染：跳过已在实时日志显示过的成功项，只补统计与失败归类
         // renderResults 内部已经做了「购买方明细 + 抬头库对比 + 购买方统计面板」，
         // 这里只补最后一行完成文案，避免抬头对比跑两遍、统计打印两次。
