@@ -464,7 +464,7 @@ body.is-busy .btn-action::after{display:none}
   const SC = p => BASE + p + (window.__SCQS__ || '');
   // 后端返回 402 = 需要激活：提示并跳到激活页（只跳一次，避免循环）
   let __licJump = false;
-  // 授权提示条：试期中显示剩余天数；限期卡也显示剩余天数（永久卡不显示）
+  // 授权提示条：只在未激活（试用中）时显示剩余天数；已激活一律不显示
   window.__loadLicense = async () => {
     try {
       const r = await fetch(SC('/api/license/info'), { credentials: 'same-origin' });
@@ -472,15 +472,8 @@ body.is-busy .btn-action::after{display:none}
       const bar = document.getElementById('trialBar');
       if (!bar) return;
       const link = bar.querySelector('b');
-      if (j.activated) {
-        if (j.permanent) { bar.classList.remove('show'); return; }
-        const tt = document.getElementById('trialText');
-        if (tt) tt.textContent = '已激活 · 剩余 ' + j.days_left + ' 天';
-        if (link) link.textContent = '查看';
-        bar.classList.add('live');
-        bar.classList.add('show');
-        return;
-      }
+      // 已激活（永久或限期）都不在主页显示激活条，激活状态去激活页自己看
+      if (j.activated) { bar.classList.remove('show', 'live'); return; }
       bar.classList.remove('live');
       if (link) link.textContent = '去激活';
       if (j.trial_days_left > 0) {
